@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Orca Plugin Documentation
+    url: https://github.com/stablyai/orca/blob/main/docs/reference/plugin-authoring.md
+    about: Official guide for authoring and running Orca plugins

@@ -1,0 +1,36 @@
+name: Bug Report
+description: Report a bug in a plugin or catalog entry
+title: "fix(<plugin>): "
+labels: ["bug"]
+body:
+  - type: input
+    id: plugin
+    attributes:
+      label: Plugin Name
+      placeholder: doc-stats
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment (Orca Version & OS)
+      placeholder: "Orca 1.4.260 / Windows 11 / Linux"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: What happened vs. what you expected to happen?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open ...
+        2. Save ...
+        3. Observe ...
+    validations:
+      required: true

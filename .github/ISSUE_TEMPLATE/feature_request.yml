@@ -1,0 +1,26 @@
+name: Enhancement / Feature Request
+description: Propose a new plugin feature or enhancement
+title: "feat(<plugin>): "
+labels: ["enhancement"]
+body:
+  - type: input
+    id: plugin
+    attributes:
+      label: Target Plugin or Scope
+      placeholder: doc-stats
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: Clear description of the enhancement and use case.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance Criteria
+      description: Expected behavior and edge cases to cover.
+    validations:
+      required: false
