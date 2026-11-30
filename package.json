@@ -1,0 +1,14 @@
+{
+  "name": "orca-md-word-counter",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Native Orca plugin displaying Markdown word count and MS Word document statistics in the bottom-right status bar.",
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

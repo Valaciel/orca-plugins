@@ -1,0 +1,33 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "md-word-counter",
+  "name": "Markdown Word Counter",
+  "version": "1.0.0",
+  "description": "Displays Markdown word count and MS Word statistics in the bottom-right status bar when saving Markdown files.",
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "pluginApi": 1,
+  "main": "src/main.mjs",
+  "contributes": {
+    "statusBarItems": [
+      {
+        "id": "md-words",
+        "tone": "neutral",
+        "tooltip": "Markdown Word Counter"
+      }
+    ],
+    "events": [
+      { "on": "workspace.changed" }
+    ],
+    "hooks": [
+      { "event": "editor.save.before", "onError": "pass" }
+    ]
+  },
+  "capabilities": [
+    { "kind": "workspace:read" }
+  ]
+}
