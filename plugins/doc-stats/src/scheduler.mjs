@@ -1,18 +1,18 @@
 import {
+  classifyFile,
   computeDocumentStats,
   formatStatsTooltip,
   formatStatusText,
-  getDisplayFileName,
-  isMarkdownFile
+  getDisplayFileName
 } from './stats.mjs';
 
-export const DEFAULT_ITEM_ID = 'md-words';
+export const DEFAULT_ITEM_ID = 'doc-stats';
 export const DEFAULT_DEBOUNCE_MS = 300;
 export const DEFAULT_MAX_WAIT_MS = 1000;
 
 /**
  * Serialize statusBar.update and panel storage IPC writes with monotonic job versioning,
- * trailing debounce, and a maximum throttle ceiling to eliminate race conditions and UI lag.
+ * trailing debounce, a maximum throttle ceiling, and non-destructive stale state handling.
  *
  * @param {{
  *   itemId?: string,
@@ -20,18 +20,7 @@ export const DEFAULT_MAX_WAIT_MS = 1000;
  *   maxWaitMs?: number,
  *   sendUpdate: (
  *     payload: Record<string, unknown>,
- *     snapshot: {
- *       visible: boolean,
- *       fileName?: string,
- *       stats?: {
- *         words: number,
- *         charactersNoSpaces: number,
- *         charactersWithSpaces: number,
- *         paragraphs: number,
- *         lines: number
- *       },
- *       updatedAt: number
- *     }
+ *     snapshot: Record<string, unknown> | null
  *   ) => Promise<void>,
  *   onError?: (error: unknown) => void
  * }} options
@@ -49,6 +38,8 @@ export function createStatusBarScheduler(options) {
   let debounceTimer = null;
   let maxWaitTimer = null;
   let pendingDoc = null;
+
+  let lastValidSnapshot = null;
 
   let inFlight = false;
   let queuedEntry = null;
@@ -69,9 +60,18 @@ export function createStatusBarScheduler(options) {
   function entrySignature(payload, snapshot) {
     return JSON.stringify({
       payload,
-      visible: snapshot.visible,
-      fileName: snapshot.fileName ?? null,
-      stats: snapshot.stats ?? null
+      snapshot: snapshot
+        ? {
+            isCurrentFile: snapshot.isCurrentFile,
+            staleReason: snapshot.staleReason ?? null,
+            lastSavedFileName: snapshot.lastSavedFileName ?? null,
+            fileName: snapshot.fileName ?? null,
+            category: snapshot.category ?? null,
+            subtype: snapshot.subtype ?? null,
+            languageLabel: snapshot.languageLabel ?? null,
+            stats: snapshot.stats ?? null
+          }
+        : null
     });
   }
 
@@ -124,6 +124,25 @@ export function createStatusBarScheduler(options) {
     void drainQueue();
   }
 
+  function buildStaleSnapshot(staleReason, lastSavedFileName) {
+    if (!lastValidSnapshot) {
+      return {
+        hasData: false,
+        isCurrentFile: false,
+        staleReason: staleReason ?? 'no-file',
+        lastSavedFileName: lastSavedFileName ?? null,
+        updatedAt: Date.now()
+      };
+    }
+    return {
+      ...lastValidSnapshot,
+      hasData: true,
+      isCurrentFile: false,
+      staleReason,
+      lastSavedFileName: lastSavedFileName ?? lastValidSnapshot.lastSavedFileName ?? null
+    };
+  }
+
   function flushPending(expectedJobId) {
     clearScheduledTimers();
     const doc = pendingDoc;
@@ -133,51 +152,90 @@ export function createStatusBarScheduler(options) {
       return;
     }
 
-    if (!isMarkdownFile(doc.path, doc.languageId)) {
-      hideImmediate();
+    const classification = classifyFile(doc.path, doc.languageId);
+    if (!classification.supported || !classification.category) {
+      hideImmediate('unsupported-file', getDisplayFileName(doc.path));
       return;
     }
 
-    const stats = computeDocumentStats(doc.text);
-    // Double-check job identity after computing stats in case a newer event arrived.
+    const stats = computeDocumentStats(doc.text, classification);
     if (disposed || expectedJobId !== currentJobId) {
       return;
     }
 
-    const payload = {
-      id: itemId,
-      icon: 'file-text',
-      text: formatStatusText(stats),
-      tooltip: formatStatsTooltip(stats),
-      tone: 'neutral',
-      visible: true
-    };
+    const fileName = getDisplayFileName(doc.path);
     const snapshot = {
-      visible: true,
-      fileName: getDisplayFileName(doc.path),
+      hasData: true,
+      isCurrentFile: true,
+      staleReason: null,
+      lastSavedFileName: fileName,
+      fileName,
+      category: classification.category,
+      subtype: classification.subtype,
+      languageLabel: classification.label,
       stats,
       updatedAt: Date.now()
+    };
+    lastValidSnapshot = snapshot;
+
+    const payload = {
+      id: itemId,
+      icon: classification.category === 'prose' ? 'file-text' : 'code',
+      text: formatStatusText(stats, classification.category),
+      tooltip: formatStatsTooltip(stats, classification.category, classification.label),
+      tone: 'neutral',
+      visible: true
     };
     enqueueEntry(payload, snapshot);
   }
 
-  function hideImmediate() {
+  /**
+   * Hide the status bar item without wiping previously recorded stats in the panel.
+   *
+   * @param {'unsupported-file' | 'workspace' | 'startup'} [staleReason]
+   * @param {string | null} [otherFileName]
+   */
+  function hideImmediate(staleReason = 'workspace', otherFileName = null) {
     if (disposed) {
       return;
     }
     currentJobId++;
     pendingDoc = null;
     clearScheduledTimers();
+
+    const snapshot =
+      staleReason === 'startup'
+        ? null
+        : buildStaleSnapshot(staleReason, otherFileName);
+
     enqueueEntry(
       {
         id: itemId,
         visible: false
       },
-      {
-        visible: false,
-        updatedAt: Date.now()
-      }
+      snapshot
     );
+  }
+
+  /**
+   * Seed lastValidSnapshot from persisted storage on startup so reloading never wipes panel stats.
+   *
+   * @param {unknown} stored
+   */
+  function hydrateSnapshot(stored) {
+    if (
+      disposed ||
+      !stored ||
+      typeof stored !== 'object' ||
+      !stored.hasData ||
+      !stored.stats
+    ) {
+      return;
+    }
+    lastValidSnapshot = {
+      ...stored,
+      isCurrentFile: false
+    };
   }
 
   function scheduleUpdate(doc) {
@@ -185,8 +243,9 @@ export function createStatusBarScheduler(options) {
       return;
     }
 
-    if (!doc || !isMarkdownFile(doc.path, doc.languageId)) {
-      hideImmediate();
+    const classification = doc ? classifyFile(doc.path, doc.languageId) : { supported: false };
+    if (!doc || !classification.supported) {
+      hideImmediate('unsupported-file', doc ? getDisplayFileName(doc.path) : null);
       return;
     }
 
@@ -229,6 +288,7 @@ export function createStatusBarScheduler(options) {
   return {
     scheduleUpdate,
     hideImmediate,
+    hydrateSnapshot,
     dispose,
     getState() {
       return {
@@ -236,7 +296,8 @@ export function createStatusBarScheduler(options) {
         currentJobId,
         inFlight,
         hasPendingDoc: pendingDoc !== null,
-        hasQueuedPayload: queuedEntry !== null
+        hasQueuedPayload: queuedEntry !== null,
+        hasLastValidSnapshot: lastValidSnapshot !== null
       };
     }
   };

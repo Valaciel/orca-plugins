@@ -5,14 +5,14 @@
   "owner": "Valaciel",
   "plugins": [
     {
-      "id": "valaciel.md-word-counter",
+      "id": "valaciel.doc-stats",
       "source": {
         "kind": "git",
         "url": "https://github.com/Valaciel/orca-plugins.git",
         "ref": "main",
-        "path": "plugins/md-word-counter"
+        "path": "plugins/doc-stats"
       },
-      "description": "Displays Markdown word count in the bottom-right status bar with a multi-line MS Word statistics panel.",
+      "description": "Displays prose word counts and code line counts in the bottom-right status bar with a structured Document & Code Stats panel.",
       "categories": [
         "productivity"
       ],

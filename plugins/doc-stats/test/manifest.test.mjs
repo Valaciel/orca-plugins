@@ -8,15 +8,15 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const pluginRoot = path.resolve(__dirname, '..');
 const manifestPath = path.join(pluginRoot, 'orca-plugin.json');
 
-test('orca-plugin.json conforms to Orca manifest v2 rules', () => {
+test('orca-plugin.json conforms to Orca manifest v2 rules for doc-stats', () => {
   const raw = fs.readFileSync(manifestPath, 'utf8');
   const manifest = JSON.parse(raw);
 
   assert.equal(manifest.manifestVersion, 2);
   assert.equal(manifest.execution, 'trusted-worker');
   assert.equal(manifest.pluginApi, 1);
-  assert.match(manifest.id, /^[a-z0-9]+(?:-[a-z0-9]+)*$/);
-  assert.ok(!manifest.id.startsWith('orca-'), 'id must not use reserved orca- prefix');
+  assert.equal(manifest.id, 'doc-stats');
+  assert.equal(manifest.name, 'Document & Code Stats');
   assert.equal(manifest.publisher, undefined, 'deprecated publisher field must be omitted');
   assert.match(manifest.engines?.orca ?? '', /^>=\d+\.\d+\.\d+$/);
   assert.deepEqual(manifest.author, {
@@ -26,7 +26,7 @@ test('orca-plugin.json conforms to Orca manifest v2 rules', () => {
   assert.equal(manifest.repository, 'https://github.com/Valaciel/orca-plugins');
   assert.equal(
     manifest.homepage,
-    'https://github.com/Valaciel/orca-plugins/tree/main/plugins/md-word-counter'
+    'https://github.com/Valaciel/orca-plugins/tree/main/plugins/doc-stats'
   );
   assert.equal(manifest.license, 'MIT');
   assert.ok(fs.existsSync(path.join(pluginRoot, 'LICENSE')), 'LICENSE file must exist');
@@ -37,14 +37,15 @@ test('orca-plugin.json conforms to Orca manifest v2 rules', () => {
   assert.ok(Array.isArray(manifest.contributes?.panels));
   assert.equal(manifest.contributes.panels.length, 1);
   const panel = manifest.contributes.panels[0];
-  assert.equal(panel.id, 'word-count');
+  assert.equal(panel.id, 'doc-stats');
+  assert.equal(panel.title, 'Document & Code Stats');
   assert.equal(panel.ui, 'components');
   assert.ok(fs.existsSync(path.join(pluginRoot, panel.entry)), 'panel entry must exist');
 
   assert.deepEqual(manifest.contributes?.commands, [
     {
       id: 'toggle-sidebar',
-      title: 'Word Count: Toggle Right Sidebar',
+      title: 'Document & Code Stats: Toggle Right Sidebar',
       action: 'sidebar.right.toggle'
     }
   ]);
@@ -57,7 +58,7 @@ test('orca-plugin.json conforms to Orca manifest v2 rules', () => {
   for (const key of Object.keys(item)) {
     assert.ok(allowedKeys.has(key), `disallowed statusBarItems key: ${key}`);
   }
-  assert.equal(item.id, 'md-words');
+  assert.equal(item.id, 'doc-stats');
   assert.equal(item.text, undefined, 'omit static text to avoid startup flash');
   assert.equal(item.icon, undefined, 'omit static icon to avoid startup flash');
   assert.equal(item.command, 'toggle-sidebar');
@@ -79,33 +80,46 @@ test('worker entrypoint exposes default activate and deactivate functions', asyn
   assert.equal(typeof mod.deactivate, 'function');
 });
 
-test('panel entrypoint contains expected declarative UI exports and metric labels', () => {
+test('panel entrypoint organizes sections, stale notice, and safe filename handling', () => {
   const panelSrc = fs.readFileSync(path.join(pluginRoot, 'src/panel.tsx'), 'utf8');
-  assert.match(panelSrc, /export default function WordCountPanel/);
+  assert.match(panelSrc, /export default function DocumentStatsPanel/);
   assert.match(panelSrc, /persist:\s*'storage'/);
+  assert.match(panelSrc, /compactFileName/);
+  assert.match(panelSrc, /StaleNotice/);
+  for (const sectionTitle of ['Universal', 'Prose & Reading', 'Code Breakdown', 'Config Structure']) {
+    assert.ok(panelSrc.includes(sectionTitle), `panel missing section: ${sectionTitle}`);
+  }
   for (const label of [
-    'Words',
-    'Characters (no spaces)',
+    'Lines',
     'Characters (with spaces)',
+    'Characters (no spaces)',
+    'Estimated Tokens',
+    'File Size',
+    'Words',
     'Paragraphs',
-    'Lines'
+    'Reading Time',
+    'Code Lines',
+    'Comment Lines',
+    'Blank Lines',
+    'Functions / Classes',
+    'Keys'
   ]) {
     assert.ok(panelSrc.includes(label), `panel missing metric label: ${label}`);
   }
 });
 
-test('orca-catalog.json references valaciel.md-word-counter cleanly', () => {
+test('orca-catalog.json references valaciel.doc-stats cleanly', () => {
   const catalogPath = path.resolve(pluginRoot, '../..', 'orca-catalog.json');
   const catalog = JSON.parse(fs.readFileSync(catalogPath, 'utf8'));
   assert.equal(catalog.catalogVersion, 2);
   assert.equal(catalog.owner, 'Valaciel');
   assert.ok(Array.isArray(catalog.plugins));
-  const entry = catalog.plugins.find((p) => p.id === 'valaciel.md-word-counter');
-  assert.ok(entry, 'catalog must include valaciel.md-word-counter');
+  const entry = catalog.plugins.find((p) => p.id === 'valaciel.doc-stats');
+  assert.ok(entry, 'catalog must include valaciel.doc-stats');
   assert.deepEqual(entry.source, {
     kind: 'git',
     url: 'https://github.com/Valaciel/orca-plugins.git',
     ref: 'main',
-    path: 'plugins/md-word-counter'
+    path: 'plugins/doc-stats'
   });
 });

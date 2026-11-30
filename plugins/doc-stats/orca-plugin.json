@@ -2,16 +2,16 @@
   "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
   "manifestVersion": 2,
   "execution": "trusted-worker",
-  "id": "md-word-counter",
-  "name": "Markdown Word Counter",
-  "version": "1.1.0",
-  "description": "Displays Markdown word count in the bottom-right status bar with a multi-line MS Word statistics panel.",
+  "id": "doc-stats",
+  "name": "Document & Code Stats",
+  "version": "1.2.0",
+  "description": "Displays prose word counts and code line counts in the bottom-right status bar with a structured Document & Code Stats panel.",
   "author": {
     "name": "Valaciel",
     "url": "https://github.com/Valaciel"
   },
   "repository": "https://github.com/Valaciel/orca-plugins",
-  "homepage": "https://github.com/Valaciel/orca-plugins/tree/main/plugins/md-word-counter",
+  "homepage": "https://github.com/Valaciel/orca-plugins/tree/main/plugins/doc-stats",
   "license": "MIT",
   "engines": {
     "orca": ">=1.4.248"
@@ -21,8 +21,8 @@
   "contributes": {
     "panels": [
       {
-        "id": "word-count",
-        "title": "Word Count",
+        "id": "doc-stats",
+        "title": "Document & Code Stats",
         "icon": "file-text",
         "entry": "src/panel.tsx",
         "ui": "components"
@@ -31,15 +31,15 @@
     "commands": [
       {
         "id": "toggle-sidebar",
-        "title": "Word Count: Toggle Right Sidebar",
+        "title": "Document & Code Stats: Toggle Right Sidebar",
         "action": "sidebar.right.toggle"
       }
     ],
     "statusBarItems": [
       {
-        "id": "md-words",
+        "id": "doc-stats",
         "tone": "neutral",
-        "tooltip": "Markdown Word Counter",
+        "tooltip": "Document & Code Stats",
         "command": "toggle-sidebar"
       }
     ],

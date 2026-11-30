@@ -1,7 +1,7 @@
 import { createStatusBarScheduler, DEFAULT_ITEM_ID } from './scheduler.mjs';
-import { isMarkdownFile } from './stats.mjs';
+import { classifyFile, getDisplayFileName } from './stats.mjs';
 
-export const STATS_STORAGE_KEY = 'mdStats';
+export const STATS_STORAGE_KEY = 'docStats';
 
 let activeScheduler = null;
 let disposables = [];
@@ -33,7 +33,7 @@ export default async function activate(orca) {
     itemId: DEFAULT_ITEM_ID,
     sendUpdate: async (payload, snapshot) => {
       await orca.host.call('statusBar.update', payload);
-      if (orca.storage?.set) {
+      if (snapshot !== null && orca.storage?.set) {
         try {
           await orca.storage.set(STATS_STORAGE_KEY, snapshot);
         } catch (storageError) {
@@ -54,8 +54,27 @@ export default async function activate(orca) {
   });
   activeScheduler = scheduler;
 
-  // Start hidden so non-Markdown sessions never show an empty or stale counter.
-  scheduler.hideImmediate();
+  // Hydrate previously persisted snapshot (if any) and mark inactive until a new save arrives.
+  if (orca.storage?.get) {
+    try {
+      const existing = await orca.storage.get(STATS_STORAGE_KEY);
+      if (existing && typeof existing === 'object' && existing.hasData && existing.stats) {
+        scheduler.hydrateSnapshot(existing);
+        if (existing.isCurrentFile) {
+          await orca.storage.set(STATS_STORAGE_KEY, {
+            ...existing,
+            isCurrentFile: false,
+            staleReason: 'session-start'
+          });
+        }
+      }
+    } catch {
+      // Ignore storage read errors during startup hydration.
+    }
+  }
+
+  // Start status bar hidden without overwriting persisted panel stats.
+  scheduler.hideImmediate('startup');
 
   const workspaceSub = orca.events.on('workspace.changed', (payload) => {
     const nextKey = getWorkspaceIdentity(payload?.context);
@@ -66,7 +85,7 @@ export default async function activate(orca) {
     }
     if (nextKey !== activeWorkspaceKey) {
       activeWorkspaceKey = nextKey;
-      scheduler.hideImmediate();
+      scheduler.hideImmediate('workspace');
     }
   });
 
@@ -76,14 +95,15 @@ export default async function activate(orca) {
       return undefined;
     }
 
-    if (isMarkdownFile(event.path, event.languageId)) {
+    const classification = classifyFile(event.path, event.languageId);
+    if (classification.supported) {
       scheduler.scheduleUpdate({
         path: event.path,
         languageId: event.languageId,
         text: event.text
       });
     } else {
-      scheduler.hideImmediate();
+      scheduler.hideImmediate('unsupported-file', getDisplayFileName(event.path));
     }
 
     return undefined;
