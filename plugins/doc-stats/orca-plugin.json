@@ -13,6 +13,18 @@
   "repository": "https://github.com/Valaciel/orca-plugins",
   "homepage": "https://github.com/Valaciel/orca-plugins/tree/main/plugins/doc-stats",
   "license": "MIT",
+  "cover": {
+    "path": "images/cover.png",
+    "alt": "Document & Code Stats showing Markdown word counts and sidebar panel in Orca"
+  },
+  "screenshots": [
+    {
+      "path": "images/screenshot1.png",
+      "alt": "Document & Code Stats showing code line breakdown and token estimate for a JavaScript file",
+      "caption": "Adaptive code breakdown and status bar line counter",
+      "theme": "light"
+    }
+  ],
   "engines": {
     "orca": ">=1.4.248"
   },
