@@ -4,8 +4,8 @@
   "execution": "trusted-worker",
   "id": "md-word-counter",
   "name": "Markdown Word Counter",
-  "version": "1.1.0",
-  "description": "Displays Markdown word count in the bottom-right status bar with a multi-line MS Word statistics panel.",
+  "version": "1.0.0",
+  "description": "Displays Markdown word count and MS Word statistics in the bottom-right status bar when saving Markdown files.",
   "license": "MIT",
   "engines": {
     "orca": ">=1.4.248"
@@ -13,28 +13,11 @@
   "pluginApi": 1,
   "main": "src/main.mjs",
   "contributes": {
-    "panels": [
-      {
-        "id": "word-count",
-        "title": "Word Count",
-        "icon": "file-text",
-        "entry": "src/panel.tsx",
-        "ui": "components"
-      }
-    ],
-    "commands": [
-      {
-        "id": "toggle-sidebar",
-        "title": "Word Count: Toggle Right Sidebar",
-        "action": "sidebar.right.toggle"
-      }
-    ],
     "statusBarItems": [
       {
         "id": "md-words",
         "tone": "neutral",
-        "tooltip": "Markdown Word Counter",
-        "command": "toggle-sidebar"
+        "tooltip": "Markdown Word Counter"
       }
     ],
     "events": [
@@ -45,7 +28,6 @@
     ]
   },
   "capabilities": [
-    { "kind": "workspace:read" },
-    { "kind": "storage:own" }
+    { "kind": "workspace:read" }
   ]
 }

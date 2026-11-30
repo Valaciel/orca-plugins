@@ -2,7 +2,6 @@ import {
   computeDocumentStats,
   formatStatsTooltip,
   formatStatusText,
-  getDisplayFileName,
   isMarkdownFile
 } from './stats.mjs';
 
@@ -11,28 +10,14 @@ export const DEFAULT_DEBOUNCE_MS = 300;
 export const DEFAULT_MAX_WAIT_MS = 1000;
 
 /**
- * Serialize statusBar.update and panel storage IPC writes with monotonic job versioning,
+ * Serialize statusBar.update IPC writes with monotonic job versioning,
  * trailing debounce, and a maximum throttle ceiling to eliminate race conditions and UI lag.
  *
  * @param {{
  *   itemId?: string,
  *   debounceMs?: number,
  *   maxWaitMs?: number,
- *   sendUpdate: (
- *     payload: Record<string, unknown>,
- *     snapshot: {
- *       visible: boolean,
- *       fileName?: string,
- *       stats?: {
- *         words: number,
- *         charactersNoSpaces: number,
- *         charactersWithSpaces: number,
- *         paragraphs: number,
- *         lines: number
- *       },
- *       updatedAt: number
- *     }
- *   ) => Promise<void>,
+ *   sendUpdate: (payload: Record<string, unknown>) => Promise<void>,
  *   onError?: (error: unknown) => void
  * }} options
  */
@@ -51,7 +36,7 @@ export function createStatusBarScheduler(options) {
   let pendingDoc = null;
 
   let inFlight = false;
-  let queuedEntry = null;
+  let queuedPayload = null;
   let queuedSignature = null;
   let lastSentSignature = null;
 
@@ -66,13 +51,8 @@ export function createStatusBarScheduler(options) {
     }
   }
 
-  function entrySignature(payload, snapshot) {
-    return JSON.stringify({
-      payload,
-      visible: snapshot.visible,
-      fileName: snapshot.fileName ?? null,
-      stats: snapshot.stats ?? null
-    });
+  function payloadSignature(payload) {
+    return JSON.stringify(payload);
   }
 
   async function drainQueue() {
@@ -81,10 +61,10 @@ export function createStatusBarScheduler(options) {
     }
     inFlight = true;
     try {
-      while (!disposed && queuedEntry !== null) {
-        const nextEntry = queuedEntry;
+      while (!disposed && queuedPayload !== null) {
+        const nextPayload = queuedPayload;
         const nextSignature = queuedSignature;
-        queuedEntry = null;
+        queuedPayload = null;
         queuedSignature = null;
 
         if (nextSignature === lastSentSignature) {
@@ -92,12 +72,13 @@ export function createStatusBarScheduler(options) {
         }
 
         try {
-          await sendUpdate(nextEntry.payload, nextEntry.snapshot);
+          await sendUpdate(nextPayload);
           if (!disposed) {
             lastSentSignature = nextSignature;
           }
         } catch (error) {
           onError(error);
+          // Re-allow retry on subsequent updates if an earlier IPC write failed.
           if (!disposed && lastSentSignature === nextSignature) {
             lastSentSignature = null;
           }
@@ -108,18 +89,18 @@ export function createStatusBarScheduler(options) {
     }
   }
 
-  function enqueueEntry(payload, snapshot) {
+  function enqueuePayload(payload) {
     if (disposed) {
       return;
     }
-    const sig = entrySignature(payload, snapshot);
-    if (sig === lastSentSignature && queuedEntry === null) {
+    const sig = payloadSignature(payload);
+    if (sig === lastSentSignature && queuedPayload === null) {
       return;
     }
     if (sig === queuedSignature) {
       return;
     }
-    queuedEntry = { payload, snapshot };
+    queuedPayload = payload;
     queuedSignature = sig;
     void drainQueue();
   }
@@ -144,21 +125,14 @@ export function createStatusBarScheduler(options) {
       return;
     }
 
-    const payload = {
+    enqueuePayload({
       id: itemId,
       icon: 'file-text',
       text: formatStatusText(stats),
       tooltip: formatStatsTooltip(stats),
       tone: 'neutral',
       visible: true
-    };
-    const snapshot = {
-      visible: true,
-      fileName: getDisplayFileName(doc.path),
-      stats,
-      updatedAt: Date.now()
-    };
-    enqueueEntry(payload, snapshot);
+    });
   }
 
   function hideImmediate() {
@@ -168,16 +142,10 @@ export function createStatusBarScheduler(options) {
     currentJobId++;
     pendingDoc = null;
     clearScheduledTimers();
-    enqueueEntry(
-      {
-        id: itemId,
-        visible: false
-      },
-      {
-        visible: false,
-        updatedAt: Date.now()
-      }
-    );
+    enqueuePayload({
+      id: itemId,
+      visible: false
+    });
   }
 
   function scheduleUpdate(doc) {
@@ -210,6 +178,7 @@ export function createStatusBarScheduler(options) {
       flushPending(jobId);
     }, debounceMs);
 
+    // Ensure sustained input flushes no later than maxWaitMs without resetting on every keystroke.
     if (maxWaitTimer === null) {
       maxWaitTimer = setTimeout(() => {
         flushPending(currentJobId);
@@ -221,7 +190,7 @@ export function createStatusBarScheduler(options) {
     disposed = true;
     currentJobId++;
     pendingDoc = null;
-    queuedEntry = null;
+    queuedPayload = null;
     queuedSignature = null;
     clearScheduledTimers();
   }
@@ -236,7 +205,7 @@ export function createStatusBarScheduler(options) {
         currentJobId,
         inFlight,
         hasPendingDoc: pendingDoc !== null,
-        hasQueuedPayload: queuedEntry !== null
+        hasQueuedPayload: queuedPayload !== null
       };
     }
   };
