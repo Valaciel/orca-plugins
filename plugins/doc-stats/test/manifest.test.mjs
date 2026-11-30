@@ -93,6 +93,10 @@ test('panel entrypoint organizes sections, stale notice, and safe filename handl
   assert.match(panelSrc, /persist:\s*'storage'/);
   assert.match(panelSrc, /compactFileName/);
   assert.match(panelSrc, /StaleNotice/);
+  assert.match(panelSrc, /minItemWidth="xs"/);
+  assert.match(panelSrc, /minItemWidth="md"/);
+  assert.match(panelSrc, /<Row justify="between" align="center" gap="sm" wrap>/);
+  assert.doesNotMatch(panelSrc, /<Text muted size="sm" truncate>/);
   for (const sectionTitle of ['Universal', 'Prose & Reading', 'Code Breakdown', 'Config Structure']) {
     assert.ok(panelSrc.includes(sectionTitle), `panel missing section: ${sectionTitle}`);
   }

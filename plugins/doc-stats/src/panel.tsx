@@ -91,11 +91,11 @@ function formatReadingTime(words: number, minutes: number): string {
 
 function MetricRow({ label, value }: { label: string; value: string }) {
   return (
-    <Row justify="between" align="center" gap="sm">
-      <Text muted size="sm" truncate>
+    <Row justify="between" align="center" gap="sm" wrap>
+      <Text muted size="sm">
         {label}
       </Text>
-      <Text weight="medium" size="sm">
+      <Text weight="medium" size="sm" truncate>
         {value}
       </Text>
     </Row>
@@ -151,7 +151,7 @@ export default function DocumentStatsPanel() {
   if (!snapshot || !snapshot.hasData || !snapshot.stats) {
     return (
       <Stack gap="md">
-        <Row justify="between" align="center" gap="sm">
+        <Row justify="between" align="center" gap="sm" wrap>
           <Heading level={2}>Document &amp; Code Stats</Heading>
           <Badge tone="neutral">Idle</Badge>
         </Row>
@@ -174,9 +174,81 @@ export default function DocumentStatsPanel() {
   const primaryValue = isProse ? formatNum(stats.prose?.words) : formatNum(stats.lines);
   const tokenValue = `~${formatNum(stats.estimatedTokens)}`;
 
+  const universalCard = (
+    <Card title="Universal" description="Full raw file measurements">
+      <Stack gap="xs">
+        <MetricRow label="Lines" value={formatNum(stats.lines)} />
+        <MetricRow
+          label="Characters (with spaces)"
+          value={formatNum(stats.charactersWithSpaces)}
+        />
+        <MetricRow
+          label="Characters (no spaces)"
+          value={formatNum(stats.charactersNoSpaces)}
+        />
+        <MetricRow label="Estimated Tokens" value={tokenValue} />
+        <MetricRow label="File Size" value={formatBytes(stats.bytes)} />
+      </Stack>
+    </Card>
+  );
+
+  let breakdownCard: ReturnType<typeof Card> | null = null;
+  if (isProse && stats.prose) {
+    breakdownCard = (
+      <Card title="Prose & Reading" description="Word count, paragraphs, and reading time">
+        <Stack gap="xs">
+          <MetricRow label="Words" value={formatNum(stats.prose.words)} />
+          <MetricRow label="Paragraphs" value={formatNum(stats.prose.paragraphs)} />
+          <MetricRow
+            label="Reading Time"
+            value={formatReadingTime(stats.prose.words, stats.prose.readingTimeMinutes)}
+          />
+          {snapshot.subtype === 'markdown' ? (
+            <>
+              <Separator />
+              <MetricRow label="Headings" value={formatNum(stats.prose.headings)} />
+              <MetricRow label="Code Blocks" value={formatNum(stats.prose.codeBlocks)} />
+            </>
+          ) : null}
+        </Stack>
+      </Card>
+    );
+  } else if (isCodeOrConfig && stats.code) {
+    breakdownCard = (
+      <Card
+        title={snapshot.category === 'config' ? 'Config Structure' : 'Code Breakdown'}
+        description={
+          snapshot.category === 'config'
+            ? 'Lines and key counts'
+            : 'Line breakdown and symbol definitions'
+        }
+      >
+        <Stack gap="xs">
+          <MetricRow label="Code Lines" value={formatNum(stats.code.codeLines)} />
+          <MetricRow label="Comment Lines" value={formatNum(stats.code.commentLines)} />
+          <MetricRow label="Blank Lines" value={formatNum(stats.code.blankLines)} />
+          <Separator />
+          {snapshot.category === 'code' ? (
+            <MetricRow label="Functions / Classes" value={formatNum(stats.code.definitions)} />
+          ) : (
+            <>
+              <MetricRow label="Keys" value={formatNum(stats.code.keys)} />
+              {stats.code.topLevelKeys !== null ? (
+                <MetricRow
+                  label="Top-level Keys"
+                  value={formatNum(stats.code.topLevelKeys)}
+                />
+              ) : null}
+            </>
+          )}
+        </Stack>
+      </Card>
+    );
+  }
+
   return (
     <Stack gap="md">
-      <Row justify="between" align="center" gap="sm">
+      <Row justify="between" align="center" gap="sm" wrap>
         <Heading level={2}>Document &amp; Code Stats</Heading>
         <Badge tone={snapshot.isCurrentFile ? 'success' : 'warning'}>
           {snapshot.isCurrentFile ? 'Active' : 'Inactive'}
@@ -186,8 +258,8 @@ export default function DocumentStatsPanel() {
       {!snapshot.isCurrentFile ? <StaleNotice snapshot={snapshot} /> : null}
 
       <Card>
-        <Row justify="between" align="center" gap="sm">
-          <Text weight="semibold" size="sm" truncate>
+        <Row justify="between" align="center" gap="xs" wrap>
+          <Text weight="semibold" size="sm">
             <Code>{displayFileName}</Code>
           </Text>
           <Badge tone="accent">{categoryBadge}</Badge>
@@ -195,83 +267,28 @@ export default function DocumentStatsPanel() {
       </Card>
 
       {ui.has('Grid') ? (
-        <Grid columns={2} gap="sm">
+        <Grid minItemWidth="xs" gap="sm">
           <KpiCard title={primaryLabel} value={primaryValue} />
           <KpiCard title="Est. Tokens" value={tokenValue} />
         </Grid>
       ) : (
-        <Row gap="sm" align="stretch">
+        <Row gap="sm" align="stretch" wrap>
           <KpiCard title={primaryLabel} value={primaryValue} />
           <KpiCard title="Est. Tokens" value={tokenValue} />
         </Row>
       )}
 
-      <Card title="Universal" description="Full raw file measurements">
-        <Stack gap="xs">
-          <MetricRow label="Lines" value={formatNum(stats.lines)} />
-          <MetricRow
-            label="Characters (with spaces)"
-            value={formatNum(stats.charactersWithSpaces)}
-          />
-          <MetricRow
-            label="Characters (no spaces)"
-            value={formatNum(stats.charactersNoSpaces)}
-          />
-          <MetricRow label="Estimated Tokens" value={tokenValue} />
-          <MetricRow label="File Size" value={formatBytes(stats.bytes)} />
+      {ui.has('Grid') ? (
+        <Grid minItemWidth="md" gap="md">
+          {universalCard}
+          {breakdownCard}
+        </Grid>
+      ) : (
+        <Stack gap="md">
+          {universalCard}
+          {breakdownCard}
         </Stack>
-      </Card>
-
-      {isProse && stats.prose ? (
-        <Card title="Prose & Reading" description="Word count, paragraphs, and reading time">
-          <Stack gap="xs">
-            <MetricRow label="Words" value={formatNum(stats.prose.words)} />
-            <MetricRow label="Paragraphs" value={formatNum(stats.prose.paragraphs)} />
-            <MetricRow
-              label="Reading Time"
-              value={formatReadingTime(stats.prose.words, stats.prose.readingTimeMinutes)}
-            />
-            {snapshot.subtype === 'markdown' ? (
-              <>
-                <Separator />
-                <MetricRow label="Headings" value={formatNum(stats.prose.headings)} />
-                <MetricRow label="Code Blocks" value={formatNum(stats.prose.codeBlocks)} />
-              </>
-            ) : null}
-          </Stack>
-        </Card>
-      ) : null}
-
-      {isCodeOrConfig && stats.code ? (
-        <Card
-          title={snapshot.category === 'config' ? 'Config Structure' : 'Code Breakdown'}
-          description={
-            snapshot.category === 'config'
-              ? 'Lines and key counts'
-              : 'Line breakdown and symbol definitions'
-          }
-        >
-          <Stack gap="xs">
-            <MetricRow label="Code Lines" value={formatNum(stats.code.codeLines)} />
-            <MetricRow label="Comment Lines" value={formatNum(stats.code.commentLines)} />
-            <MetricRow label="Blank Lines" value={formatNum(stats.code.blankLines)} />
-            <Separator />
-            {snapshot.category === 'code' ? (
-              <MetricRow label="Functions / Classes" value={formatNum(stats.code.definitions)} />
-            ) : (
-              <>
-                <MetricRow label="Keys" value={formatNum(stats.code.keys)} />
-                {stats.code.topLevelKeys !== null ? (
-                  <MetricRow
-                    label="Top-level Keys"
-                    value={formatNum(stats.code.topLevelKeys)}
-                  />
-                ) : null}
-              </>
-            )}
-          </Stack>
-        </Card>
-      ) : null}
+      )}
 
       {typeof snapshot.updatedAt === 'number' && ui.has('RelativeTime') ? (
         <Text muted size="xs">
