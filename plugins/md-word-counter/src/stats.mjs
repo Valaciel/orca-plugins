@@ -157,32 +157,38 @@ export function formatStatusText(stats) {
 }
 
 /**
- * Format MS Word breakdown as a single-line tooltip compatible with Orca's
- * safePluginDisplayText sanitizer (flattens newlines) and 256-character cap.
+ * Format concise single-line tooltip compatible with Orca's safePluginDisplayText
+ * sanitizer and 256-character cap. Full multi-line MS Word metrics render in the panel.
  *
  * @param {{
  *   words: number,
- *   charactersNoSpaces: number,
- *   charactersWithSpaces: number,
- *   paragraphs: number,
- *   lines: number
+ *   charactersNoSpaces?: number,
+ *   charactersWithSpaces?: number,
+ *   paragraphs?: number,
+ *   lines?: number
  * }} stats
  * @returns {string}
  */
 export function formatStatsTooltip(stats) {
-  const w = stats.words.toLocaleString('en-US');
-  const cns = stats.charactersNoSpaces.toLocaleString('en-US');
-  const cws = stats.charactersWithSpaces.toLocaleString('en-US');
-  const p = stats.paragraphs.toLocaleString('en-US');
-  const l = stats.lines.toLocaleString('en-US');
-
-  const full =
-    `Words: ${w} | Characters (no spaces): ${cns} | ` +
-    `Characters (with spaces): ${cws} | Paragraphs: ${p} | Lines: ${l}`;
+  const summary = formatStatusText(stats);
+  const full = `${summary} - Click to toggle Word Count sidebar`;
   if (full.length <= STATUS_BAR_TOOLTIP_MAX_LENGTH) {
     return full;
   }
+  return summary.slice(0, STATUS_BAR_TOOLTIP_MAX_LENGTH);
+}
 
-  const compact = `W: ${w} | C(no sp): ${cns} | C(sp): ${cws} | P: ${p} | L: ${l}`;
-  return compact.slice(0, STATUS_BAR_TOOLTIP_MAX_LENGTH);
+/**
+ * Extract a short display basename for the panel header without leaking full directory paths.
+ *
+ * @param {string | null | undefined} filePath
+ * @returns {string}
+ */
+export function getDisplayFileName(filePath) {
+  if (typeof filePath !== 'string' || filePath.trim().length === 0) {
+    return 'Untitled.md';
+  }
+  const parts = filePath.trim().split(/[\\/]/);
+  const base = parts[parts.length - 1] || 'Untitled.md';
+  return base.slice(0, 64);
 }

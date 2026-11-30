@@ -138,8 +138,9 @@ test('deduplicates identical consecutive updates', async () => {
   scheduler.dispose();
 });
 
-test('activate handles workspace events, synchronous save hook, and cleanup cleanly', async () => {
+test('activate handles workspace events, synchronous save hook, storage sync, and cleanup cleanly', async () => {
   const calls = [];
+  const storageValues = new Map();
   const eventHandlers = new Map();
   const hookHandlers = new Map();
 
@@ -150,6 +151,11 @@ test('activate handles workspace events, synchronous save hook, and cleanup clea
       call: async (name, params) => {
         calls.push({ name, params });
         return { ok: true };
+      }
+    },
+    storage: {
+      set: async (key, value) => {
+        storageValues.set(key, value);
       }
     },
     events: {
@@ -178,16 +184,24 @@ test('activate handles workspace events, synchronous save hook, and cleanup clea
   // Hook must return undefined synchronously so file saves never block.
   const hookResult = saveHook({
     workspaceId: 'ws-1',
-    path: 'README.md',
+    path: '/repo/docs/README.md',
     languageId: 'markdown',
-    text: 'First second third'
+    text: 'First second third\n\nFourth'
   });
   assert.equal(hookResult, undefined);
 
   // Initial workspace replay happens asynchronously; it must NOT erase the save above.
   await delay(350);
   assert.equal(calls[calls.length - 1].params.visible, true);
-  assert.equal(calls[calls.length - 1].params.text, '3 words');
+  assert.equal(calls[calls.length - 1].params.text, '4 words');
+  assert.deepEqual(storageValues.get('mdStats')?.fileName, 'README.md');
+  assert.deepEqual(storageValues.get('mdStats')?.stats, {
+    words: 4,
+    charactersNoSpaces: 22,
+    charactersWithSpaces: 26,
+    paragraphs: 2,
+    lines: 3
+  });
 
   // Terminal change within SAME workspace must keep the count visible.
   const wsHandler = eventHandlers.get('workspace.changed');
@@ -202,7 +216,7 @@ test('activate handles workspace events, synchronous save hook, and cleanup clea
   await delay(20);
   assert.equal(calls[calls.length - 1].params.visible, true);
 
-  // Switching to a DIFFERENT workspace must immediately hide the counter.
+  // Switching to a DIFFERENT workspace must immediately hide the counter and clear panel stats.
   wsHandler({
     context: {
       workspaceId: 'ws-2',
@@ -213,15 +227,18 @@ test('activate handles workspace events, synchronous save hook, and cleanup clea
   });
   await delay(20);
   assert.equal(calls[calls.length - 1].params.visible, false);
+  assert.equal(storageValues.get('mdStats')?.visible, false);
 
   // Saving a non-markdown file hides immediately; saving .md shows again.
   saveHook({ workspaceId: 'ws-2', path: 'doc.md', languageId: 'markdown', text: 'One' });
   await delay(350);
   assert.equal(calls[calls.length - 1].params.text, '1 word');
+  assert.equal(storageValues.get('mdStats')?.visible, true);
 
   saveHook({ workspaceId: 'ws-2', path: 'index.ts', languageId: 'typescript', text: 'const x = 1;' });
   await delay(20);
   assert.equal(calls[calls.length - 1].params.visible, false);
+  assert.equal(storageValues.get('mdStats')?.visible, false);
 
   await deactivate();
   assert.equal(eventHandlers.size, 0);
