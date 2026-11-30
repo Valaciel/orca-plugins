@@ -93,7 +93,7 @@ test('panel entrypoint organizes sections, stale notice, and safe filename handl
   assert.match(panelSrc, /persist:\s*'storage'/);
   assert.match(panelSrc, /compactFileName/);
   assert.match(panelSrc, /StaleNotice/);
-  assert.match(panelSrc, /minItemWidth="xs"/);
+  assert.match(panelSrc, /<Grid columns=\{2\} gap="sm">/);
   assert.match(panelSrc, /minItemWidth="md"/);
   assert.match(panelSrc, /<Row justify="between" align="center" gap="sm" wrap>/);
   assert.doesNotMatch(panelSrc, /<Text muted size="sm" truncate>/);
@@ -102,9 +102,9 @@ test('panel entrypoint organizes sections, stale notice, and safe filename handl
   }
   for (const label of [
     'Lines',
-    'Characters (with spaces)',
-    'Characters (no spaces)',
-    'Estimated Tokens',
+    'Chars (spaces)',
+    'Chars (no spaces)',
+    'Est. Tokens',
     'File Size',
     'Words',
     'Paragraphs',

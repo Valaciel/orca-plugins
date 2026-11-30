@@ -1,6 +1,6 @@
 {
   "name": "orca-doc-stats",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "private": true,
   "type": "module",
   "description": "Native Orca plugin displaying prose word counts, code line breakdowns, and estimated tokens in the status bar and sidebar panel.",

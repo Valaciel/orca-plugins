@@ -179,14 +179,14 @@ export default function DocumentStatsPanel() {
       <Stack gap="xs">
         <MetricRow label="Lines" value={formatNum(stats.lines)} />
         <MetricRow
-          label="Characters (with spaces)"
+          label="Chars (spaces)"
           value={formatNum(stats.charactersWithSpaces)}
         />
         <MetricRow
-          label="Characters (no spaces)"
+          label="Chars (no spaces)"
           value={formatNum(stats.charactersNoSpaces)}
         />
-        <MetricRow label="Estimated Tokens" value={tokenValue} />
+        <MetricRow label="Est. Tokens" value={tokenValue} />
         <MetricRow label="File Size" value={formatBytes(stats.bytes)} />
       </Stack>
     </Card>
@@ -267,7 +267,7 @@ export default function DocumentStatsPanel() {
       </Card>
 
       {ui.has('Grid') ? (
-        <Grid minItemWidth="xs" gap="sm">
+        <Grid columns={2} gap="sm">
           <KpiCard title={primaryLabel} value={primaryValue} />
           <KpiCard title="Est. Tokens" value={tokenValue} />
         </Grid>
