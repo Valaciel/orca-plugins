@@ -1,6 +1,7 @@
 import {
   atom,
   Badge,
+  Box,
   Callout,
   Card,
   Code,
@@ -113,6 +114,49 @@ function KpiCard({ title, value }: { title: string; value: string }) {
   );
 }
 
+function StatCard({
+  title,
+  description,
+  children
+}: {
+  title: string;
+  description: string;
+  children: unknown;
+}) {
+  if (ui.has('Box')) {
+    return (
+      <Box
+        direction="column"
+        gap="xs"
+        grow={true}
+        shrink={true}
+        width="45%"
+        minWidth={240}
+        background="card"
+        border={true}
+        radius="lg"
+        padding="md"
+      >
+        <Stack gap="xs">
+          <Text weight="semibold" size="sm">
+            {title}
+          </Text>
+          <Text muted size="xs">
+            {description}
+          </Text>
+        </Stack>
+        {children}
+      </Box>
+    );
+  }
+
+  return (
+    <Card title={title} description={description}>
+      {children}
+    </Card>
+  );
+}
+
 function StaleNotice({ snapshot }: { snapshot: StoredStatsSnapshot }) {
   const trackedName = compactFileName(snapshot.fileName ?? 'previous file', 32);
   const otherName = snapshot.lastSavedFileName
@@ -149,8 +193,8 @@ export default function DocumentStatsPanel() {
   const snapshot = read(docStats);
 
   if (!snapshot || !snapshot.hasData || !snapshot.stats) {
-    return (
-      <Stack gap="md">
+    const idleContent = (
+      <>
         <Row justify="between" align="center" gap="sm" wrap>
           <Heading level={2}>Document &amp; Code Stats</Heading>
           <Badge tone="neutral">Idle</Badge>
@@ -159,8 +203,18 @@ export default function DocumentStatsPanel() {
           title="No file measured yet"
           description="Save a prose file (.md, .txt) or code/config file (.py, .ts, .json, .yaml) to inspect its statistics."
         />
-      </Stack>
+      </>
     );
+
+    if (ui.has('Box')) {
+      return (
+        <Box direction="column" gap="md" minWidth={240}>
+          {idleContent}
+        </Box>
+      );
+    }
+
+    return <Stack gap="md">{idleContent}</Stack>;
   }
 
   const { stats } = snapshot;
@@ -175,7 +229,7 @@ export default function DocumentStatsPanel() {
   const tokenValue = `~${formatNum(stats.estimatedTokens)}`;
 
   const universalCard = (
-    <Card title="Universal" description="Full raw file measurements">
+    <StatCard title="Universal" description="Full raw file measurements">
       <Stack gap="xs">
         <MetricRow label="Lines" value={formatNum(stats.lines)} />
         <MetricRow
@@ -189,13 +243,13 @@ export default function DocumentStatsPanel() {
         <MetricRow label="Est. Tokens" value={tokenValue} />
         <MetricRow label="File Size" value={formatBytes(stats.bytes)} />
       </Stack>
-    </Card>
+    </StatCard>
   );
 
-  let breakdownCard: ReturnType<typeof Card> | null = null;
+  let breakdownCard: ReturnType<typeof StatCard> | null = null;
   if (isProse && stats.prose) {
     breakdownCard = (
-      <Card title="Prose & Reading" description="Word count, paragraphs, and reading time">
+      <StatCard title="Prose & Reading" description="Word count, paragraphs, and reading time">
         <Stack gap="xs">
           <MetricRow label="Words" value={formatNum(stats.prose.words)} />
           <MetricRow label="Paragraphs" value={formatNum(stats.prose.paragraphs)} />
@@ -211,11 +265,11 @@ export default function DocumentStatsPanel() {
             </>
           ) : null}
         </Stack>
-      </Card>
+      </StatCard>
     );
   } else if (isCodeOrConfig && stats.code) {
     breakdownCard = (
-      <Card
+      <StatCard
         title={snapshot.category === 'config' ? 'Config Structure' : 'Code Breakdown'}
         description={
           snapshot.category === 'config'
@@ -242,12 +296,12 @@ export default function DocumentStatsPanel() {
             </>
           )}
         </Stack>
-      </Card>
+      </StatCard>
     );
   }
 
-  return (
-    <Stack gap="md">
+  const panelContent = (
+    <>
       <Row justify="between" align="center" gap="sm" wrap>
         <Heading level={2}>Document &amp; Code Stats</Heading>
         <Badge tone={snapshot.isCurrentFile ? 'success' : 'warning'}>
@@ -278,8 +332,13 @@ export default function DocumentStatsPanel() {
         </Row>
       )}
 
-      {ui.has('Grid') ? (
-        <Grid minItemWidth="md" gap="md">
+      {ui.has('Box') ? (
+        <Box direction="row" align="stretch" wrap={true} gap="sm">
+          {universalCard}
+          {breakdownCard}
+        </Box>
+      ) : ui.has('Grid') ? (
+        <Grid columns={breakdownCard ? 2 : 1} gap="sm">
           {universalCard}
           {breakdownCard}
         </Grid>
@@ -295,6 +354,16 @@ export default function DocumentStatsPanel() {
           Last updated <RelativeTime at={snapshot.updatedAt} format="short" />
         </Text>
       ) : null}
-    </Stack>
+    </>
   );
+
+  if (ui.has('Box')) {
+    return (
+      <Box direction="column" gap="md" minWidth={240}>
+        {panelContent}
+      </Box>
+    );
+  }
+
+  return <Stack gap="md">{panelContent}</Stack>;
 }

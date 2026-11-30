@@ -32,11 +32,13 @@ test('orca-plugin.json conforms to Orca manifest v2 rules for doc-stats', () => 
   assert.ok(fs.existsSync(path.join(pluginRoot, 'LICENSE')), 'LICENSE file must exist');
   assert.ok(manifest.cover && typeof manifest.cover.path === 'string', 'cover must be defined');
   assert.ok(fs.existsSync(path.join(pluginRoot, manifest.cover.path)), 'cover image must exist');
-  assert.ok(Array.isArray(manifest.screenshots) && manifest.screenshots.length === 1);
-  assert.ok(
-    fs.existsSync(path.join(pluginRoot, manifest.screenshots[0].path)),
-    'screenshot image must exist'
-  );
+  assert.ok(Array.isArray(manifest.screenshots) && manifest.screenshots.length >= 1);
+  for (const s of manifest.screenshots) {
+    assert.ok(
+      fs.existsSync(path.join(pluginRoot, s.path)),
+      `screenshot image must exist: ${s.path}`
+    );
+  }
 
   const mainPath = path.join(pluginRoot, manifest.main);
   assert.ok(fs.existsSync(mainPath), `main entrypoint must exist: ${manifest.main}`);
@@ -94,7 +96,8 @@ test('panel entrypoint organizes sections, stale notice, and safe filename handl
   assert.match(panelSrc, /compactFileName/);
   assert.match(panelSrc, /StaleNotice/);
   assert.match(panelSrc, /<Grid columns=\{2\} gap="sm">/);
-  assert.match(panelSrc, /minItemWidth="md"/);
+  assert.match(panelSrc, /<Box direction="row" align="stretch" wrap=\{true\} gap="sm">/);
+  assert.match(panelSrc, /minWidth=\{240\}/);
   assert.match(panelSrc, /<Row justify="between" align="center" gap="sm" wrap>/);
   assert.doesNotMatch(panelSrc, /<Text muted size="sm" truncate>/);
   for (const sectionTitle of ['Universal', 'Prose & Reading', 'Code Breakdown', 'Config Structure']) {
