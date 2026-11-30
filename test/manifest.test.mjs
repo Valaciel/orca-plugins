@@ -23,6 +23,21 @@ test('orca-plugin.json conforms to Orca manifest v2 rules', () => {
   const mainPath = path.join(pluginRoot, manifest.main);
   assert.ok(fs.existsSync(mainPath), `main entrypoint must exist: ${manifest.main}`);
 
+  assert.ok(Array.isArray(manifest.contributes?.panels));
+  assert.equal(manifest.contributes.panels.length, 1);
+  const panel = manifest.contributes.panels[0];
+  assert.equal(panel.id, 'word-count');
+  assert.equal(panel.ui, 'components');
+  assert.ok(fs.existsSync(path.join(pluginRoot, panel.entry)), 'panel entry must exist');
+
+  assert.deepEqual(manifest.contributes?.commands, [
+    {
+      id: 'toggle-sidebar',
+      title: 'Word Count: Toggle Right Sidebar',
+      action: 'sidebar.right.toggle'
+    }
+  ]);
+
   assert.ok(Array.isArray(manifest.contributes?.statusBarItems));
   assert.equal(manifest.contributes.statusBarItems.length, 1);
   const item = manifest.contributes.statusBarItems[0];
@@ -34,17 +49,36 @@ test('orca-plugin.json conforms to Orca manifest v2 rules', () => {
   assert.equal(item.id, 'md-words');
   assert.equal(item.text, undefined, 'omit static text to avoid startup flash');
   assert.equal(item.icon, undefined, 'omit static icon to avoid startup flash');
+  assert.equal(item.command, 'toggle-sidebar');
   assert.ok((item.tooltip ?? '').length <= 256);
 
   assert.deepEqual(manifest.contributes?.events, [{ on: 'workspace.changed' }]);
   assert.deepEqual(manifest.contributes?.hooks, [
     { event: 'editor.save.before', onError: 'pass' }
   ]);
-  assert.deepEqual(manifest.capabilities, [{ kind: 'workspace:read' }]);
+  assert.deepEqual(manifest.capabilities, [
+    { kind: 'workspace:read' },
+    { kind: 'storage:own' }
+  ]);
 });
 
 test('worker entrypoint exposes default activate and deactivate functions', async () => {
   const mod = await import('../src/main.mjs');
   assert.equal(typeof mod.default, 'function');
   assert.equal(typeof mod.deactivate, 'function');
+});
+
+test('panel entrypoint contains expected declarative UI exports and metric labels', () => {
+  const panelSrc = fs.readFileSync(path.join(pluginRoot, 'src/panel.tsx'), 'utf8');
+  assert.match(panelSrc, /export default function WordCountPanel/);
+  assert.match(panelSrc, /persist:\s*'storage'/);
+  for (const label of [
+    'Words',
+    'Characters (no spaces)',
+    'Characters (with spaces)',
+    'Paragraphs',
+    'Lines'
+  ]) {
+    assert.ok(panelSrc.includes(label), `panel missing metric label: ${label}`);
+  }
 });

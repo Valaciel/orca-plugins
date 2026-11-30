@@ -4,6 +4,7 @@ import {
   computeDocumentStats,
   formatStatsTooltip,
   formatStatusText,
+  getDisplayFileName,
   isMarkdownFile,
   STATUS_BAR_TEXT_MAX_LENGTH,
   STATUS_BAR_TOOLTIP_MAX_LENGTH
@@ -99,11 +100,10 @@ test('formatStatusText and formatStatsTooltip honor Orca limits and single-line 
   const tooltip = formatStatsTooltip(stats);
   assert.ok(!/[\r\n\t]/.test(tooltip), 'tooltip must be single-line');
   assert.ok(tooltip.length <= STATUS_BAR_TOOLTIP_MAX_LENGTH);
-  assert.match(tooltip, /Words: 1,250/);
-  assert.match(tooltip, /Characters \(no spaces\): 6,412/);
-  assert.match(tooltip, /Characters \(with spaces\): 7,850/);
-  assert.match(tooltip, /Paragraphs: 34/);
-  assert.match(tooltip, /Lines: 128/);
+  assert.equal(tooltip, '1,250 words - Click to toggle Word Count sidebar');
+  assert.equal(getDisplayFileName('/workspace/docs/notes.md'), 'notes.md');
+  assert.equal(getDisplayFileName('C:\\repo\\README.md'), 'README.md');
+  assert.equal(getDisplayFileName(''), 'Untitled.md');
 
   const hugeStats = {
     words: 999999999999999,

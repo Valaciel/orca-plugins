@@ -1,6 +1,8 @@
 import { createStatusBarScheduler, DEFAULT_ITEM_ID } from './scheduler.mjs';
 import { isMarkdownFile } from './stats.mjs';
 
+export const STATS_STORAGE_KEY = 'mdStats';
+
 let activeScheduler = null;
 let disposables = [];
 
@@ -29,8 +31,17 @@ export default async function activate(orca) {
 
   const scheduler = createStatusBarScheduler({
     itemId: DEFAULT_ITEM_ID,
-    sendUpdate: async (payload) => {
+    sendUpdate: async (payload, snapshot) => {
       await orca.host.call('statusBar.update', payload);
+      if (orca.storage?.set) {
+        try {
+          await orca.storage.set(STATS_STORAGE_KEY, snapshot);
+        } catch (storageError) {
+          const message =
+            storageError instanceof Error ? storageError.message : String(storageError);
+          orca.log(`storage.set failed: ${message}`);
+        }
+      }
     },
     onError: (error) => {
       const code = error && typeof error === 'object' ? error.code : undefined;
