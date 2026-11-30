@@ -8,7 +8,7 @@ Thank you for contributing. This repository is a public Orca plugin catalog (`ht
 2. **File an issue first**: For new plugins, enhancements, or bugs, open an issue using the repository issue templates before submitting large changes.
 3. **Open a Pull Request**: Target `main` using the PR template. Every PR requires:
    - Passing automated CI checks (`test`).
-   - Code owner approval (`@Valaciel`).
+   - Code owner approval (`.github/CODEOWNERS`).
    - All review conversations resolved before merge.
 
 ## Standards & Requirements
