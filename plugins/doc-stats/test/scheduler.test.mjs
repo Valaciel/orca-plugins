@@ -278,7 +278,421 @@ test('activate preserves storage on startup, handles prose + code saves, and pre
   assert.equal(storageValues.get(STATS_STORAGE_KEY)?.isCurrentFile, false);
   assert.equal(storageValues.get(STATS_STORAGE_KEY)?.staleReason, 'workspace');
 
+  // Issue #17: saving extensionless README with markdown languageId tracks it,
+  // while a named binary with plaintext languageId hides status bar without replacing tracked stats.
+  saveHook({
+    workspaceId: 'ws-2',
+    path: '/repo/README',
+    languageId: 'markdown',
+    text: '# Overview\n\nOne two three'
+  });
+  await delay(350);
+  assert.equal(calls[calls.length - 1].params.visible, true);
+  assert.equal(calls[calls.length - 1].params.text, '5 words');
+  assert.equal(storageValues.get(STATS_STORAGE_KEY)?.fileName, 'README');
+  assert.equal(storageValues.get(STATS_STORAGE_KEY)?.category, 'prose');
+  assert.equal(storageValues.get(STATS_STORAGE_KEY)?.subtype, 'markdown');
+
+  saveHook({
+    workspaceId: 'ws-2',
+    path: '/repo/logo.png',
+    languageId: 'plaintext',
+    text: 'PNG'
+  });
+  await delay(20);
+  assert.equal(calls[calls.length - 1].params.visible, false);
+  assert.equal(storageValues.get(STATS_STORAGE_KEY)?.staleReason, 'unsupported-file');
+  assert.equal(storageValues.get(STATS_STORAGE_KEY)?.fileName, 'README');
+  assert.equal(storageValues.get(STATS_STORAGE_KEY)?.lastSavedFileName, 'logo.png');
+
   await deactivate();
   assert.equal(eventHandlers.size, 0);
   assert.equal(hookHandlers.size, 0);
+});
+
+function createDeferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function flushTurn() {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+async function withUnhandledRejectionCapture(run) {
+  const unhandled = [];
+  const onUnhandled = (reason) => {
+    unhandled.push(reason);
+  };
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    await run();
+    await flushTurn();
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+  return unhandled;
+}
+
+test('Issue #19: handles throwing, async-rejecting, and non-function onError without unhandled rejections', async () => {
+  const unhandled = await withUnhandledRejectionCapture(async () => {
+    const cases = [
+      {
+        name: 'sync-throw',
+        buildHandler: (done) => () => {
+          done.resolve();
+          throw new Error('sync onError boom');
+        }
+      },
+      {
+        name: 'async-reject',
+        buildHandler: (done) => async () => {
+          try {
+            await Promise.resolve();
+            throw new Error('async onError boom');
+          } finally {
+            done.resolve();
+          }
+        }
+      },
+      {
+        name: 'non-function',
+        buildHandler: (done) => {
+          done.resolve();
+          return 'invalid-handler';
+        }
+      }
+    ];
+
+    for (const tc of cases) {
+      let calls = 0;
+      const delivered = [];
+      const firstDone = createDeferred();
+      const secondDone = createDeferred();
+      const onErrorDone = createDeferred();
+      const scheduler = createStatusBarScheduler({
+        debounceMs: 0,
+        maxWaitMs: 0,
+        sendUpdate: async (payload) => {
+          calls++;
+          if (calls === 1) {
+            firstDone.resolve();
+            throw new Error(`host update failed (${tc.name})`);
+          }
+          delivered.push(payload.text);
+          secondDone.resolve();
+        },
+        onError: tc.buildHandler(onErrorDone)
+      });
+      try {
+        scheduler.scheduleUpdate({ path: `${tc.name}.md`, languageId: 'markdown', text: 'one' });
+        await Promise.all([firstDone.promise, onErrorDone.promise]);
+        await flushTurn();
+        scheduler.scheduleUpdate({ path: `${tc.name}.md`, languageId: 'markdown', text: 'one two' });
+        await secondDone.promise;
+        assert.equal(calls, 2);
+        assert.deepEqual(delivered, ['2 words']);
+      } finally {
+        scheduler.dispose();
+      }
+    }
+  });
+
+  assert.deepEqual(unhandled, []);
+});
+
+test('Issue #19: preserves retryability on sendUpdate failure and avoids in-flight deduplication race', async () => {
+  // 1. First sendUpdate rejects -> identical document retries cleanly.
+  {
+    let attempts = 0;
+    const delivered = [];
+    const firstDone = createDeferred();
+    const secondDone = createDeferred();
+    const scheduler = createStatusBarScheduler({
+      debounceMs: 0,
+      maxWaitMs: 0,
+      sendUpdate: async (payload) => {
+        attempts++;
+        if (attempts === 1) {
+          firstDone.resolve();
+          throw new Error('transient error');
+        }
+        delivered.push(payload.text);
+        secondDone.resolve();
+      }
+    });
+    try {
+      const doc = { path: 'retry.md', languageId: 'markdown', text: 'hello world' };
+      scheduler.scheduleUpdate(doc);
+      await firstDone.promise;
+      await flushTurn();
+      scheduler.scheduleUpdate(doc);
+      await secondDone.promise;
+      assert.equal(attempts, 2);
+      assert.deepEqual(delivered, ['2 words']);
+    } finally {
+      scheduler.dispose();
+    }
+  }
+
+  // 2. A succeeds -> B fails -> B retried and succeeds.
+  {
+    let failB = true;
+    const delivered = [];
+    const stepA = createDeferred();
+    const stepBFail = createDeferred();
+    const stepBSuccess = createDeferred();
+    const scheduler = createStatusBarScheduler({
+      debounceMs: 0,
+      maxWaitMs: 0,
+      sendUpdate: async (payload) => {
+        if (payload.text === '2 words' && failB) {
+          stepBFail.resolve();
+          throw new Error('B failed');
+        }
+        delivered.push(payload.text);
+        if (payload.text === '1 word') {
+          stepA.resolve();
+        } else {
+          stepBSuccess.resolve();
+        }
+      }
+    });
+    try {
+      const docA = { path: 'a.md', languageId: 'markdown', text: 'one' };
+      const docB = { path: 'b.md', languageId: 'markdown', text: 'one two' };
+      scheduler.scheduleUpdate(docA);
+      await stepA.promise;
+      scheduler.scheduleUpdate(docB);
+      await stepBFail.promise;
+      await flushTurn();
+      failB = false;
+      scheduler.scheduleUpdate(docB);
+      await stepBSuccess.promise;
+      assert.deepEqual(delivered, ['1 word', '2 words']);
+    } finally {
+      scheduler.dispose();
+    }
+  }
+
+  // 3. B queued while failing A is in-flight -> B drains after A rejects.
+  {
+    const startedA = createDeferred();
+    const gateA = createDeferred();
+    const doneB = createDeferred();
+    const delivered = [];
+    const scheduler = createStatusBarScheduler({
+      debounceMs: 0,
+      maxWaitMs: 0,
+      sendUpdate: async (payload) => {
+        if (payload.text === '1 word') {
+          startedA.resolve();
+          await gateA.promise;
+        }
+        delivered.push(payload.text);
+        doneB.resolve();
+      }
+    });
+    try {
+      scheduler.scheduleUpdate({ path: 'a.md', languageId: 'markdown', text: 'one' });
+      await startedA.promise;
+      scheduler.scheduleUpdate({ path: 'b.md', languageId: 'markdown', text: 'one two' });
+      await delay(10);
+      gateA.reject(new Error('A failed'));
+      await doneB.promise;
+      assert.deepEqual(delivered, ['2 words']);
+    } finally {
+      gateA.resolve();
+      scheduler.dispose();
+    }
+  }
+
+  // 4a & 4b. A succeeds -> B slow in-flight -> A re-enqueued during flight.
+  for (const rejectB of [false, true]) {
+    const firstA = createDeferred();
+    const startedB = createDeferred();
+    const gateB = createDeferred();
+    const secondA = createDeferred();
+    let attempts = 0;
+    const delivered = [];
+    const scheduler = createStatusBarScheduler({
+      debounceMs: 0,
+      maxWaitMs: 0,
+      sendUpdate: async (payload) => {
+        attempts++;
+        if (payload.text === '2 words') {
+          startedB.resolve();
+          await gateB.promise;
+        }
+        delivered.push(payload.text);
+        if (attempts === 1) {
+          firstA.resolve();
+        } else if (payload.text === '1 word') {
+          secondA.resolve();
+        }
+      }
+    });
+    try {
+      const docA = { path: 'a.md', languageId: 'markdown', text: 'one' };
+      const docB = { path: 'b.md', languageId: 'markdown', text: 'one two' };
+      scheduler.scheduleUpdate(docA);
+      await firstA.promise;
+      scheduler.scheduleUpdate(docB);
+      await startedB.promise;
+      scheduler.scheduleUpdate(docA);
+      await delay(10);
+      if (rejectB) {
+        gateB.reject(new Error('B failed'));
+        await delay(10);
+        assert.equal(attempts, 2);
+        assert.deepEqual(delivered, ['1 word']);
+      } else {
+        gateB.resolve();
+        await secondA.promise;
+        assert.deepEqual(delivered, ['1 word', '2 words', '1 word']);
+      }
+    } finally {
+      gateB.resolve();
+      scheduler.dispose();
+    }
+  }
+});
+
+test('Issue #19: dispose releases lastValidSnapshot and settles cleanly while in-flight', async () => {
+  const unhandled = await withUnhandledRejectionCapture(async () => {
+    // 1. Releases snapshot after valid flush.
+    {
+      const sent = createDeferred();
+      const scheduler = createStatusBarScheduler({
+        debounceMs: 0,
+        maxWaitMs: 0,
+        sendUpdate: async () => {
+          sent.resolve();
+        }
+      });
+      scheduler.scheduleUpdate({ path: 'doc.md', languageId: 'markdown', text: 'hello' });
+      await sent.promise;
+      assert.equal(scheduler.getState().hasLastValidSnapshot, true);
+      scheduler.dispose();
+      const state = scheduler.getState();
+      assert.equal(state.disposed, true);
+      assert.equal(state.hasLastValidSnapshot, false);
+    }
+
+    // 2. Post-dispose resolve and reject of in-flight sendUpdate settle cleanly.
+    for (const shouldReject of [false, true]) {
+      const entered = createDeferred();
+      const gate = createDeferred();
+      const scheduler = createStatusBarScheduler({
+        debounceMs: 0,
+        maxWaitMs: 0,
+        sendUpdate: async () => {
+          entered.resolve();
+          await gate.promise;
+        }
+      });
+      scheduler.scheduleUpdate({ path: 'inflight.md', languageId: 'markdown', text: 'one two' });
+      await entered.promise;
+      assert.equal(scheduler.getState().inFlight, true);
+      assert.equal(scheduler.getState().hasLastValidSnapshot, true);
+
+      scheduler.dispose();
+      assert.equal(scheduler.getState().disposed, true);
+      assert.equal(scheduler.getState().hasLastValidSnapshot, false);
+
+      if (shouldReject) {
+        gate.reject(new Error('post-dispose failure'));
+      } else {
+        gate.resolve();
+      }
+      await flushTurn();
+
+      const settled = scheduler.getState();
+      assert.equal(settled.disposed, true);
+      assert.equal(settled.hasLastValidSnapshot, false);
+      assert.equal(settled.inFlight, false);
+    }
+  });
+
+  assert.deepEqual(unhandled, []);
+});
+
+test('Issue #20: createStatusBarScheduler and methods guard null, undefined, array, and malformed inputs', async () => {
+  // Instantiation without options or with null/array must succeed cleanly.
+  for (const opts of [undefined, null, []]) {
+    const scheduler = createStatusBarScheduler(opts);
+    try {
+      scheduler.hideImmediate('workspace');
+      scheduler.scheduleUpdate({ path: 'a.md', languageId: 'markdown', text: 'one' });
+      await flushTurn();
+      assert.equal(scheduler.getState().disposed, false);
+    } finally {
+      scheduler.dispose();
+    }
+  }
+
+  // Malformed debounceMs (NaN/Infinity) falls back to default delay (stays pending synchronously).
+  for (const badDebounce of [NaN, Infinity]) {
+    const scheduler = createStatusBarScheduler({
+      debounceMs: badDebounce,
+      maxWaitMs: 500,
+      sendUpdate: async () => {}
+    });
+    try {
+      scheduler.scheduleUpdate({ path: 'pending.md', languageId: 'markdown', text: 'hello' });
+      assert.equal(scheduler.getState().hasPendingDoc, true);
+    } finally {
+      scheduler.dispose();
+    }
+  }
+
+  // Negative maxWaitMs clamps to 0, empty itemId falls back to DEFAULT_ITEM_ID, and malformed docs/snapshots are safe.
+  const sent = [];
+  const delivered = createDeferred();
+  const scheduler = createStatusBarScheduler({
+    itemId: '',
+    debounceMs: 500,
+    maxWaitMs: -5,
+    sendUpdate: async (payload, snapshot) => {
+      sent.push({ payload, snapshot });
+      if (payload.visible) {
+        delivered.resolve();
+      }
+    }
+  });
+  try {
+    scheduler.scheduleUpdate({ path: 'fast.md', languageId: 'markdown', text: 'hello world' });
+    await delivered.promise;
+    assert.equal(sent[0].payload.id, 'doc-stats');
+    assert.equal(sent[0].payload.text, '2 words');
+
+    // Non-object doc / array doc triggers unsupported-file without treating array as 'Untitled'.
+    scheduler.scheduleUpdate('bad-doc');
+    scheduler.scheduleUpdate([]);
+    await flushTurn();
+    assert.equal(sent[sent.length - 1].payload.visible, false);
+    assert.equal(sent[sent.length - 1].snapshot.lastSavedFileName, 'fast.md');
+
+    // Invalid hydrateSnapshot inputs are ignored; invalid lastSavedFileName does not leak.
+    scheduler.hydrateSnapshot({ hasData: true, stats: 'corrupt' });
+    scheduler.hydrateSnapshot({ hasData: true, stats: [] });
+    scheduler.hydrateSnapshot({
+      hasData: true,
+      fileName: 'valid.md',
+      lastSavedFileName: 123,
+      stats: { lines: 1 }
+    });
+    scheduler.hideImmediate(null, '');
+    await flushTurn();
+    const lastSnapshot = sent[sent.length - 1].snapshot;
+    assert.equal(lastSnapshot.staleReason, 'workspace');
+    assert.equal(lastSnapshot.lastSavedFileName, null);
+  } finally {
+    scheduler.dispose();
+  }
 });

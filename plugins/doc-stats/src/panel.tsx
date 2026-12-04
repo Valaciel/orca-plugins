@@ -55,20 +55,28 @@ type StoredStatsSnapshot = {
 const docStats = atom<StoredStatsSnapshot | null>('docStats', null, { persist: 'storage' });
 
 function compactFileName(name: string, maxLength = 42): string {
-  if (!name) return 'Untitled';
-  if (name.length <= maxLength) return name;
-  const dotIdx = name.lastIndexOf('.');
-  const ext = dotIdx > 0 && name.length - dotIdx <= 12 ? name.slice(dotIdx) : '';
-  const available = Math.max(8, maxLength - ext.length - 3);
+  const safeName = typeof name === 'string' && name.length > 0 ? name : 'Untitled';
+  if (maxLength === Infinity) return safeName;
+  const rawLimit = typeof maxLength === 'number' && !Number.isNaN(maxLength) ? maxLength : 42;
+  const limit = Math.floor(rawLimit);
+  if (limit <= 0) return '';
+  if (safeName.length <= limit) return safeName;
+  if (limit <= 3) return safeName.slice(0, limit);
+  const dotIdx = safeName.lastIndexOf('.');
+  const ext = dotIdx > 0 && safeName.length - dotIdx <= 12 ? safeName.slice(dotIdx) : '';
+  const available = limit - ext.length - 3;
+  if (available < 1) return `${safeName.slice(0, limit - 3)}...`;
   const headLen = Math.ceil(available * 0.65);
   const tailLen = Math.max(0, available - headLen);
-  const stem = ext ? name.slice(0, dotIdx) : name;
+  const stem = ext ? safeName.slice(0, dotIdx) : safeName;
   const tail = tailLen > 0 ? stem.slice(-tailLen) : '';
   return `${stem.slice(0, headLen)}...${tail}${ext}`;
 }
 
 function formatNum(value: number | undefined): string {
-  return (typeof value === 'number' && Number.isFinite(value) ? value : 0).toLocaleString('en-US');
+  const safeValue =
+    typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+  return safeValue.toLocaleString('en-US');
 }
 
 function formatBytes(bytes: number | undefined): string {
@@ -84,10 +92,14 @@ function formatBytes(bytes: number | undefined): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-function formatReadingTime(words: number, minutes: number): string {
-  if (words <= 0) return '0 min';
-  if (words < 200) return '< 1 min';
-  return `~${minutes.toLocaleString('en-US')} min`;
+function formatReadingTime(words: number | undefined, minutes: number | undefined): string {
+  const safeWords = typeof words === 'number' && Number.isFinite(words) && words > 0 ? words : 0;
+  const safeMinutes =
+    typeof minutes === 'number' && Number.isFinite(minutes) && minutes > 0 ? minutes : 0;
+  if (safeWords <= 0) return '0 min';
+  if (safeWords < 200) return '< 1 min';
+  const resolvedMinutes = safeMinutes > 0 ? safeMinutes : Math.max(1, Math.ceil(safeWords / 200));
+  return `~${resolvedMinutes.toLocaleString('en-US')} min`;
 }
 
 function MetricRow({ label, value }: { label: string; value: string }) {
@@ -158,10 +170,16 @@ function StatCard({
 }
 
 function StaleNotice({ snapshot }: { snapshot: StoredStatsSnapshot }) {
-  const trackedName = compactFileName(snapshot.fileName ?? 'previous file', 32);
-  const otherName = snapshot.lastSavedFileName
-    ? compactFileName(snapshot.lastSavedFileName, 32)
-    : null;
+  const trackedName = compactFileName(
+    typeof snapshot.fileName === 'string' && snapshot.fileName.length > 0
+      ? snapshot.fileName
+      : 'previous file',
+    32
+  );
+  const otherName =
+    typeof snapshot.lastSavedFileName === 'string' && snapshot.lastSavedFileName.length > 0
+      ? compactFileName(snapshot.lastSavedFileName, 32)
+      : null;
 
   let body = `Showing last recorded metrics for ${trackedName}.`;
   if (snapshot.staleReason === 'unsupported-file' && otherName) {
@@ -192,7 +210,15 @@ function StaleNotice({ snapshot }: { snapshot: StoredStatsSnapshot }) {
 export default function DocumentStatsPanel() {
   const snapshot = read(docStats);
 
-  if (!snapshot || !snapshot.hasData || !snapshot.stats) {
+  if (
+    !snapshot ||
+    typeof snapshot !== 'object' ||
+    Array.isArray(snapshot) ||
+    !snapshot.hasData ||
+    !snapshot.stats ||
+    typeof snapshot.stats !== 'object' ||
+    Array.isArray(snapshot.stats)
+  ) {
     const idleContent = (
       <>
         <Row justify="between" align="center" gap="sm" wrap>
@@ -217,15 +243,28 @@ export default function DocumentStatsPanel() {
     return <Stack gap="md">{idleContent}</Stack>;
   }
 
-  const { stats } = snapshot;
-  const isProse = snapshot.category === 'prose' && stats.prose !== null;
+  const stats = snapshot.stats;
+  const proseStats =
+    stats.prose && typeof stats.prose === 'object' && !Array.isArray(stats.prose)
+      ? stats.prose
+      : null;
+  const codeStats =
+    stats.code && typeof stats.code === 'object' && !Array.isArray(stats.code)
+      ? stats.code
+      : null;
+  const isProse = snapshot.category === 'prose' && proseStats !== null;
   const isCodeOrConfig =
-    (snapshot.category === 'code' || snapshot.category === 'config') && stats.code !== null;
+    (snapshot.category === 'code' || snapshot.category === 'config') && codeStats !== null;
   const displayFileName = compactFileName(snapshot.fileName ?? 'Untitled', 42);
-  const categoryBadge = snapshot.languageLabel ?? (isProse ? 'Text' : 'Code');
+  const categoryBadge =
+    typeof snapshot.languageLabel === 'string' && snapshot.languageLabel.trim().length > 0
+      ? snapshot.languageLabel
+      : isProse
+        ? 'Text'
+        : 'Code';
 
   const primaryLabel = isProse ? 'Words' : 'Lines';
-  const primaryValue = isProse ? formatNum(stats.prose?.words) : formatNum(stats.lines);
+  const primaryValue = isProse ? formatNum(proseStats?.words) : formatNum(stats.lines);
   const tokenValue = `~${formatNum(stats.estimatedTokens)}`;
 
   const universalCard = (
@@ -247,27 +286,27 @@ export default function DocumentStatsPanel() {
   );
 
   let breakdownCard: ReturnType<typeof StatCard> | null = null;
-  if (isProse && stats.prose) {
+  if (isProse && proseStats) {
     breakdownCard = (
       <StatCard title="Prose & Reading" description="Word count, paragraphs, and reading time">
         <Stack gap="xs">
-          <MetricRow label="Words" value={formatNum(stats.prose.words)} />
-          <MetricRow label="Paragraphs" value={formatNum(stats.prose.paragraphs)} />
+          <MetricRow label="Words" value={formatNum(proseStats.words)} />
+          <MetricRow label="Paragraphs" value={formatNum(proseStats.paragraphs)} />
           <MetricRow
             label="Reading Time"
-            value={formatReadingTime(stats.prose.words, stats.prose.readingTimeMinutes)}
+            value={formatReadingTime(proseStats.words, proseStats.readingTimeMinutes)}
           />
           {snapshot.subtype === 'markdown' ? (
             <>
               <Separator />
-              <MetricRow label="Headings" value={formatNum(stats.prose.headings)} />
-              <MetricRow label="Code Blocks" value={formatNum(stats.prose.codeBlocks)} />
+              <MetricRow label="Headings" value={formatNum(proseStats.headings)} />
+              <MetricRow label="Code Blocks" value={formatNum(proseStats.codeBlocks)} />
             </>
           ) : null}
         </Stack>
       </StatCard>
     );
-  } else if (isCodeOrConfig && stats.code) {
+  } else if (isCodeOrConfig && codeStats) {
     breakdownCard = (
       <StatCard
         title={snapshot.category === 'config' ? 'Config Structure' : 'Code Breakdown'}
@@ -278,19 +317,19 @@ export default function DocumentStatsPanel() {
         }
       >
         <Stack gap="xs">
-          <MetricRow label="Code Lines" value={formatNum(stats.code.codeLines)} />
-          <MetricRow label="Comment Lines" value={formatNum(stats.code.commentLines)} />
-          <MetricRow label="Blank Lines" value={formatNum(stats.code.blankLines)} />
+          <MetricRow label="Code Lines" value={formatNum(codeStats.codeLines)} />
+          <MetricRow label="Comment Lines" value={formatNum(codeStats.commentLines)} />
+          <MetricRow label="Blank Lines" value={formatNum(codeStats.blankLines)} />
           <Separator />
           {snapshot.category === 'code' ? (
-            <MetricRow label="Functions / Classes" value={formatNum(stats.code.definitions)} />
+            <MetricRow label="Functions / Classes" value={formatNum(codeStats.definitions)} />
           ) : (
             <>
-              <MetricRow label="Keys" value={formatNum(stats.code.keys)} />
-              {stats.code.topLevelKeys !== null ? (
+              <MetricRow label="Keys" value={formatNum(codeStats.keys)} />
+              {typeof codeStats.topLevelKeys === 'number' && Number.isFinite(codeStats.topLevelKeys) ? (
                 <MetricRow
                   label="Top-level Keys"
-                  value={formatNum(stats.code.topLevelKeys)}
+                  value={formatNum(codeStats.topLevelKeys)}
                 />
               ) : null}
             </>
@@ -349,7 +388,9 @@ export default function DocumentStatsPanel() {
         </Stack>
       )}
 
-      {typeof snapshot.updatedAt === 'number' && ui.has('RelativeTime') ? (
+      {typeof snapshot.updatedAt === 'number' &&
+      Number.isFinite(snapshot.updatedAt) &&
+      ui.has('RelativeTime') ? (
         <Text muted size="xs">
           Last updated <RelativeTime at={snapshot.updatedAt} format="short" />
         </Text>

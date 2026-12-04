@@ -9,6 +9,11 @@ import {
 export const DEFAULT_ITEM_ID = 'doc-stats';
 export const DEFAULT_DEBOUNCE_MS = 300;
 export const DEFAULT_MAX_WAIT_MS = 1000;
+const MAX_TIMEOUT_MS = 2147483647;
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
 
 /**
  * Serialize statusBar.update and panel storage IPC writes with monotonic job versioning,
@@ -25,12 +30,23 @@ export const DEFAULT_MAX_WAIT_MS = 1000;
  *   onError?: (error: unknown) => void
  * }} options
  */
-export function createStatusBarScheduler(options) {
-  const itemId = options.itemId ?? DEFAULT_ITEM_ID;
-  const debounceMs = options.debounceMs ?? DEFAULT_DEBOUNCE_MS;
-  const maxWaitMs = options.maxWaitMs ?? DEFAULT_MAX_WAIT_MS;
-  const sendUpdate = options.sendUpdate;
-  const onError = options.onError ?? (() => {});
+export function createStatusBarScheduler(options = {}) {
+  const safeOptions = isPlainObject(options) ? options : {};
+  const itemId =
+    typeof safeOptions.itemId === 'string' && safeOptions.itemId.length > 0
+      ? safeOptions.itemId
+      : DEFAULT_ITEM_ID;
+  const debounceMs =
+    typeof safeOptions.debounceMs === 'number' && Number.isFinite(safeOptions.debounceMs)
+      ? Math.min(safeOptions.debounceMs, MAX_TIMEOUT_MS)
+      : DEFAULT_DEBOUNCE_MS;
+  const maxWaitMs =
+    typeof safeOptions.maxWaitMs === 'number' && Number.isFinite(safeOptions.maxWaitMs)
+      ? Math.max(0, Math.min(safeOptions.maxWaitMs, MAX_TIMEOUT_MS))
+      : DEFAULT_MAX_WAIT_MS;
+  const sendUpdate =
+    typeof safeOptions.sendUpdate === 'function' ? safeOptions.sendUpdate : async () => {};
+  const onError = typeof safeOptions.onError === 'function' ? safeOptions.onError : () => {};
 
   let disposed = false;
   let currentJobId = 0;
@@ -75,6 +91,17 @@ export function createStatusBarScheduler(options) {
     });
   }
 
+  function safeOnError(error) {
+    try {
+      const result = onError(error);
+      if (result && typeof result.then === 'function') {
+        void Promise.resolve(result).catch(() => {});
+      }
+    } catch {
+      // Prevent caller onError failures from causing unhandled rejections.
+    }
+  }
+
   async function drainQueue() {
     if (inFlight || disposed) {
       return;
@@ -97,10 +124,7 @@ export function createStatusBarScheduler(options) {
             lastSentSignature = nextSignature;
           }
         } catch (error) {
-          onError(error);
-          if (!disposed && lastSentSignature === nextSignature) {
-            lastSentSignature = null;
-          }
+          safeOnError(error);
         }
       }
     } finally {
@@ -113,7 +137,7 @@ export function createStatusBarScheduler(options) {
       return;
     }
     const sig = entrySignature(payload, snapshot);
-    if (sig === lastSentSignature && queuedEntry === null) {
+    if (!inFlight && sig === lastSentSignature && queuedEntry === null) {
       return;
     }
     if (sig === queuedSignature) {
@@ -121,7 +145,7 @@ export function createStatusBarScheduler(options) {
     }
     queuedEntry = { payload, snapshot };
     queuedSignature = sig;
-    void drainQueue();
+    void drainQueue().catch(safeOnError);
   }
 
   function buildStaleSnapshot(staleReason, lastSavedFileName) {
@@ -134,12 +158,17 @@ export function createStatusBarScheduler(options) {
         updatedAt: Date.now()
       };
     }
+    const fallbackFileName =
+      typeof lastValidSnapshot.lastSavedFileName === 'string' &&
+      lastValidSnapshot.lastSavedFileName.length > 0
+        ? lastValidSnapshot.lastSavedFileName
+        : null;
     return {
       ...lastValidSnapshot,
       hasData: true,
       isCurrentFile: false,
-      staleReason,
-      lastSavedFileName: lastSavedFileName ?? lastValidSnapshot.lastSavedFileName ?? null
+      staleReason: staleReason ?? 'no-file',
+      lastSavedFileName: lastSavedFileName ?? fallbackFileName
     };
   }
 
@@ -199,14 +228,16 @@ export function createStatusBarScheduler(options) {
     if (disposed) {
       return;
     }
+    const safeReason =
+      typeof staleReason === 'string' && staleReason.length > 0 ? staleReason : 'workspace';
+    const safeFileName =
+      typeof otherFileName === 'string' && otherFileName.length > 0 ? otherFileName : null;
     currentJobId++;
     pendingDoc = null;
     clearScheduledTimers();
 
     const snapshot =
-      staleReason === 'startup'
-        ? null
-        : buildStaleSnapshot(staleReason, otherFileName);
+      safeReason === 'startup' ? null : buildStaleSnapshot(safeReason, safeFileName);
 
     enqueueEntry(
       {
@@ -223,13 +254,7 @@ export function createStatusBarScheduler(options) {
    * @param {unknown} stored
    */
   function hydrateSnapshot(stored) {
-    if (
-      disposed ||
-      !stored ||
-      typeof stored !== 'object' ||
-      !stored.hasData ||
-      !stored.stats
-    ) {
+    if (disposed || !isPlainObject(stored) || !stored.hasData || !isPlainObject(stored.stats)) {
       return;
     }
     lastValidSnapshot = {
@@ -243,17 +268,20 @@ export function createStatusBarScheduler(options) {
       return;
     }
 
-    const classification = doc ? classifyFile(doc.path, doc.languageId) : { supported: false };
-    if (!doc || !classification.supported) {
-      hideImmediate('unsupported-file', doc ? getDisplayFileName(doc.path) : null);
+    const validDoc = isPlainObject(doc) ? doc : null;
+    const classification = validDoc
+      ? classifyFile(validDoc.path, validDoc.languageId)
+      : { supported: false };
+    if (!validDoc || !classification.supported) {
+      hideImmediate('unsupported-file', validDoc ? getDisplayFileName(validDoc.path) : null);
       return;
     }
 
     const jobId = ++currentJobId;
     pendingDoc = {
-      path: doc.path ?? null,
-      languageId: doc.languageId ?? null,
-      text: typeof doc.text === 'string' ? doc.text : ''
+      path: validDoc.path ?? null,
+      languageId: validDoc.languageId ?? null,
+      text: typeof validDoc.text === 'string' ? validDoc.text : ''
     };
 
     if (debounceTimer !== null) {
@@ -282,6 +310,8 @@ export function createStatusBarScheduler(options) {
     pendingDoc = null;
     queuedEntry = null;
     queuedSignature = null;
+    lastValidSnapshot = null;
+    lastSentSignature = null;
     clearScheduledTimers();
   }
 

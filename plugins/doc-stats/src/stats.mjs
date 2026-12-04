@@ -1,6 +1,56 @@
 export const STATUS_BAR_TEXT_MAX_LENGTH = 64;
 export const STATUS_BAR_TOOLTIP_MAX_LENGTH = 256;
 export const MAX_DISPLAY_FILE_NAME_LENGTH = 128;
+const DEFAULT_COMPACT_FILE_NAME_LENGTH = 36;
+const DEFAULT_CLASSIFICATION = {
+  category: 'prose',
+  subtype: 'markdown',
+  commentStyle: 'none'
+};
+
+let utf8Encoder = null;
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function toNonNegativeCount(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+function countUtf8BytesFallback(text) {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i++;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
+function getUtf8ByteLength(text) {
+  if (typeof Buffer === 'function' && typeof Buffer.byteLength === 'function') {
+    return Buffer.byteLength(text, 'utf8');
+  }
+  if (typeof TextEncoder === 'function') {
+    utf8Encoder ??= new TextEncoder();
+    return utf8Encoder.encode(text).byteLength;
+  }
+  return countUtf8BytesFallback(text);
+}
 
 const PROSE_EXTENSIONS = new Map([
   ['.md', { subtype: 'markdown', label: 'Markdown' }],
@@ -81,6 +131,49 @@ const SPECIAL_BASENAMES = new Map([
   ['.env', { category: 'config', subtype: 'env', commentStyle: 'hash', label: 'Env' }]
 ]);
 
+const BINARY_EXTENSIONS = new Set([
+  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.bmp', '.tiff', '.avif',
+  '.pdf', '.zip', '.gz', '.tar', '.tgz', '.bz2', '.xz', '.7z', '.rar',
+  '.woff', '.woff2', '.ttf', '.otf', '.eot',
+  '.mp3', '.wav', '.ogg', '.flac', '.mp4', '.webm', '.mov', '.avi',
+  '.exe', '.dll', '.so', '.dylib', '.bin', '.dat', '.wasm', '.pyc', '.class', '.o', '.a'
+]);
+
+const UNAMBIGUOUS_LANGUAGE_IDS = new Map([
+  ['markdown', { category: 'prose', subtype: 'markdown', commentStyle: 'none', label: 'Markdown' }],
+  ['json', { category: 'config', subtype: 'json', commentStyle: 'none', label: 'JSON' }],
+  ['jsonc', { category: 'config', subtype: 'json', commentStyle: 'c', label: 'JSONC' }],
+  ['yaml', { category: 'config', subtype: 'yaml', commentStyle: 'hash', label: 'YAML' }],
+  ['toml', { category: 'config', subtype: 'toml', commentStyle: 'hash', label: 'TOML' }],
+  ['dockerfile', { category: 'code', subtype: 'source', commentStyle: 'hash', label: 'Dockerfile' }],
+  ['makefile', { category: 'code', subtype: 'source', commentStyle: 'hash', label: 'Makefile' }],
+  ['dotenv', { category: 'config', subtype: 'env', commentStyle: 'hash', label: 'Env' }]
+]);
+
+const UNSUPPORTED_CLASSIFICATION = Object.freeze({
+  supported: false,
+  category: null,
+  subtype: null,
+  commentStyle: 'none',
+  label: 'Unsupported'
+});
+
+function lookupExtension(ext) {
+  const prose = PROSE_EXTENSIONS.get(ext);
+  if (prose) {
+    return { category: 'prose', subtype: prose.subtype, commentStyle: 'none', label: prose.label };
+  }
+  const code = CODE_EXTENSIONS.get(ext);
+  if (code) {
+    return { category: 'code', subtype: 'source', commentStyle: code.commentStyle, label: code.label };
+  }
+  const config = CONFIG_EXTENSIONS.get(ext);
+  if (config) {
+    return { category: 'config', subtype: config.subtype, commentStyle: config.commentStyle, label: config.label };
+  }
+  return null;
+}
+
 const DEFINITION_PATTERNS = [
   /^(?:export\s+(?:default\s+)?)?(?:async\s+)?function\b/,
   /^(?:export\s+(?:default\s+)?)?(?:abstract\s+)?class\b/,
@@ -96,8 +189,6 @@ const DEFINITION_PATTERNS = [
 ];
 
 const CONFIG_KEY_PATTERN = /^(?:-\s+)?(?:"[^"]+"|'[^']+'|[A-Za-z0-9_.-]+)\s*[:=]/;
-const MARKDOWN_HEADING_PATTERN = /^#{1,6}(?:\s|$)/;
-const MARKDOWN_FENCE_PATTERN = /^(`{3,}|~{3,})/;
 
 /**
  * Extract basename cleanly without exposing directory paths.
@@ -121,19 +212,34 @@ export function getDisplayFileName(filePath) {
  * @param {number} [maxLength]
  * @returns {string}
  */
-export function getCompactFileName(fileName, maxLength = 36) {
-  if (typeof fileName !== 'string' || fileName.length === 0) {
-    return 'Untitled';
+export function getCompactFileName(fileName, maxLength = DEFAULT_COMPACT_FILE_NAME_LENGTH) {
+  const safeName = typeof fileName === 'string' && fileName.length > 0 ? fileName : 'Untitled';
+  if (maxLength === Infinity) {
+    return safeName;
   }
-  if (fileName.length <= maxLength) {
-    return fileName;
+  const rawLimit =
+    typeof maxLength === 'number' && !Number.isNaN(maxLength)
+      ? maxLength
+      : DEFAULT_COMPACT_FILE_NAME_LENGTH;
+  const limit = Math.floor(rawLimit);
+  if (limit <= 0) {
+    return '';
   }
-  const dotIdx = fileName.lastIndexOf('.');
-  const ext = dotIdx > 0 && fileName.length - dotIdx <= 12 ? fileName.slice(dotIdx) : '';
-  const available = Math.max(8, maxLength - ext.length - 3);
+  if (safeName.length <= limit) {
+    return safeName;
+  }
+  if (limit <= 3) {
+    return safeName.slice(0, limit);
+  }
+  const dotIdx = safeName.lastIndexOf('.');
+  const ext = dotIdx > 0 && safeName.length - dotIdx <= 12 ? safeName.slice(dotIdx) : '';
+  const available = limit - ext.length - 3;
+  if (available < 1) {
+    return `${safeName.slice(0, limit - 3)}...`;
+  }
   const headLen = Math.ceil(available * 0.65);
   const tailLen = Math.max(0, available - headLen);
-  const stem = ext ? fileName.slice(0, dotIdx) : fileName;
+  const stem = ext ? safeName.slice(0, dotIdx) : safeName;
   const tail = tailLen > 0 ? stem.slice(-tailLen) : '';
   return `${stem.slice(0, headLen)}...${tail}${ext}`;
 }
@@ -153,12 +259,29 @@ export function getCompactFileName(fileName, maxLength = 36) {
  */
 export function classifyFile(filePath, languageId) {
   const trimmedPath = typeof filePath === 'string' ? filePath.trim() : '';
-  const name = trimmedPath.length > 0 ? getDisplayFileName(trimmedPath).toLowerCase() : '';
+  const lastSlash =
+    trimmedPath.length > 0
+      ? Math.max(trimmedPath.lastIndexOf('/'), trimmedPath.lastIndexOf('\\'))
+      : -1;
+  const name = trimmedPath.length > 0 ? trimmedPath.slice(lastSlash + 1).toLowerCase() : '';
+
+  if (trimmedPath.length > 0 && !name) {
+    return { ...UNSUPPORTED_CLASSIFICATION };
+  }
+
   if (name) {
-    if (SPECIAL_BASENAMES.has(name)) {
-      return { supported: true, ...SPECIAL_BASENAMES.get(name) };
+    const special = SPECIAL_BASENAMES.get(name);
+    if (special) {
+      return { supported: true, ...special };
     }
-    if (name.startsWith('.env.')) {
+
+    const dotIdx = name.lastIndexOf('.');
+    const ext = dotIdx >= 0 ? name.slice(dotIdx) : '';
+    if (BINARY_EXTENSIONS.has(ext)) {
+      return { ...UNSUPPORTED_CLASSIFICATION };
+    }
+
+    if (name.startsWith('.env.') && name.length > 5) {
       return {
         supported: true,
         category: 'config',
@@ -167,58 +290,19 @@ export function classifyFile(filePath, languageId) {
         label: 'Env'
       };
     }
-    const dotIdx = name.lastIndexOf('.');
-    const ext = dotIdx >= 0 ? name.slice(dotIdx) : '';
 
-    if (PROSE_EXTENSIONS.has(ext)) {
-      const info = PROSE_EXTENSIONS.get(ext);
-      return {
-        supported: true,
-        category: 'prose',
-        subtype: info.subtype,
-        commentStyle: 'none',
-        label: info.label
-      };
+    const byExt = ext ? lookupExtension(ext) : null;
+    if (byExt) {
+      return { supported: true, ...byExt };
     }
-    if (CODE_EXTENSIONS.has(ext)) {
-      const info = CODE_EXTENSIONS.get(ext);
-      return {
-        supported: true,
-        category: 'code',
-        subtype: 'source',
-        commentStyle: info.commentStyle,
-        label: info.label
-      };
-    }
-    if (CONFIG_EXTENSIONS.has(ext)) {
-      const info = CONFIG_EXTENSIONS.get(ext);
-      return {
-        supported: true,
-        category: 'config',
-        subtype: info.subtype,
-        commentStyle: info.commentStyle,
-        label: info.label
-      };
-    }
-    return {
-      supported: false,
-      category: null,
-      subtype: null,
-      commentStyle: 'none',
-      label: 'Unsupported'
-    };
   }
 
-  if (languageId === 'markdown') {
-    return {
-      supported: true,
-      category: 'prose',
-      subtype: 'markdown',
-      commentStyle: 'none',
-      label: 'Markdown'
-    };
+  const normalizedLang = typeof languageId === 'string' ? languageId.trim().toLowerCase() : '';
+  const byLang = UNAMBIGUOUS_LANGUAGE_IDS.get(normalizedLang);
+  if (byLang) {
+    return { supported: true, ...byLang };
   }
-  if (languageId === 'plaintext') {
+  if (!trimmedPath && normalizedLang === 'plaintext') {
     return {
       supported: true,
       category: 'prose',
@@ -227,23 +311,8 @@ export function classifyFile(filePath, languageId) {
       label: 'Text'
     };
   }
-  if (languageId === 'json' || languageId === 'jsonc') {
-    return {
-      supported: true,
-      category: 'config',
-      subtype: 'json',
-      commentStyle: languageId === 'jsonc' ? 'c' : 'none',
-      label: languageId.toUpperCase()
-    };
-  }
 
-  return {
-    supported: false,
-    category: null,
-    subtype: null,
-    commentStyle: 'none',
-    label: 'Unsupported'
-  };
+  return { ...UNSUPPORTED_CLASSIFICATION };
 }
 
 function isWhitespaceCode(code) {
@@ -266,6 +335,68 @@ function isWhitespaceCode(code) {
     return true;
   }
   return code >= 8192 && code <= 8202;
+}
+
+function forEachLineRange(text, callback) {
+  const len = text.length;
+  let lineStart = 0;
+
+  for (let i = 0; i < len; i++) {
+    const code = text.charCodeAt(i);
+    if (code === 13 || code === 10 || code === 8232 || code === 8233) {
+      callback(lineStart, i);
+      if (code === 13 && i + 1 < len && text.charCodeAt(i + 1) === 10) {
+        i++;
+      }
+      lineStart = i + 1;
+    }
+  }
+
+  callback(lineStart, len);
+}
+
+function findTrimmedStart(text, start, end) {
+  let pos = start;
+  while (pos < end && isWhitespaceCode(text.charCodeAt(pos))) {
+    pos++;
+  }
+  return pos;
+}
+
+function findTrimmedEnd(text, trimStart, end) {
+  let pos = end;
+  while (pos > trimStart && isWhitespaceCode(text.charCodeAt(pos - 1))) {
+    pos--;
+  }
+  return pos;
+}
+
+function hasTokenInRange(text, token, start, end) {
+  const tokenLen = token.length;
+  const limit = end - tokenLen;
+  if (limit < start) {
+    return false;
+  }
+  if (end - start > 4096) {
+    return text.slice(start, end).indexOf(token) !== -1;
+  }
+  const firstCode = token.charCodeAt(0);
+  for (let i = start; i <= limit; i++) {
+    if (text.charCodeAt(i) !== firstCode) {
+      continue;
+    }
+    let matched = true;
+    for (let j = 1; j < tokenLen; j++) {
+      if (text.charCodeAt(i + j) !== token.charCodeAt(j)) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -361,28 +492,62 @@ function scanMarkdownExtras(text) {
   if (!text) {
     return { headings: 0, codeBlocks: 0 };
   }
-  const lines = text.split(/\r\n|\r|\n/);
+
   let headings = 0;
   let codeBlocks = 0;
-  let activeFence = null;
+  let activeFenceChar = 0;
+  let activeFenceLength = 0;
 
-  for (const rawLine of lines) {
-    const trimmed = rawLine.trimStart();
-    const fenceMatch = MARKDOWN_FENCE_PATTERN.exec(trimmed);
-    if (fenceMatch) {
-      const marker = fenceMatch[1];
-      if (!activeFence) {
-        activeFence = marker[0];
-        codeBlocks++;
-      } else if (activeFence === marker[0]) {
-        activeFence = null;
+  forEachLineRange(text, (lineStart, lineEnd) => {
+    const pos = findTrimmedStart(text, lineStart, lineEnd);
+    if (pos >= lineEnd) {
+      return;
+    }
+
+    const firstCode = text.charCodeAt(pos);
+    if (firstCode === 96 || firstCode === 126) {
+      let markerLen = 1;
+      while (pos + markerLen < lineEnd && text.charCodeAt(pos + markerLen) === firstCode) {
+        markerLen++;
       }
-      continue;
+      if (markerLen >= 3) {
+        const afterMarker = pos + markerLen;
+        if (!activeFenceChar) {
+          if (firstCode === 96 && hasTokenInRange(text, '`', afterMarker, lineEnd)) {
+            return;
+          }
+          activeFenceChar = firstCode;
+          activeFenceLength = markerLen;
+          codeBlocks++;
+        } else if (
+          activeFenceChar === firstCode &&
+          markerLen >= activeFenceLength &&
+          findTrimmedStart(text, afterMarker, lineEnd) === lineEnd
+        ) {
+          activeFenceChar = 0;
+          activeFenceLength = 0;
+        }
+        return;
+      }
     }
-    if (!activeFence && MARKDOWN_HEADING_PATTERN.test(trimmed)) {
-      headings++;
+
+    if (!activeFenceChar && firstCode === 35) {
+      let hashCount = 1;
+      while (
+        hashCount <= 6 &&
+        pos + hashCount < lineEnd &&
+        text.charCodeAt(pos + hashCount) === 35
+      ) {
+        hashCount++;
+      }
+      if (
+        hashCount <= 6 &&
+        (pos + hashCount === lineEnd || isWhitespaceCode(text.charCodeAt(pos + hashCount)))
+      ) {
+        headings++;
+      }
     }
-  }
+  });
 
   return { headings, codeBlocks };
 }
@@ -425,6 +590,55 @@ function countJsonKeysBounded(text) {
   }
 }
 
+function matchCommentStart(text, trimStart, trimEnd, style) {
+  if (style === 'c' || style === 'sql') {
+    const linePrefix = style === 'c' ? '//' : '--';
+    if (text.startsWith(linePrefix, trimStart)) {
+      return null;
+    }
+    if (text.startsWith('/*', trimStart)) {
+      return hasTokenInRange(text, '*/', trimStart + 2, trimEnd) ? null : '*/';
+    }
+    return false;
+  }
+
+  if (style === 'python') {
+    if (text.startsWith('#', trimStart)) {
+      return null;
+    }
+    const quote = text.startsWith('"""', trimStart)
+      ? '"""'
+      : text.startsWith("'''", trimStart)
+        ? "'''"
+        : null;
+    if (quote !== null) {
+      return hasTokenInRange(text, quote, trimStart + 3, trimEnd) ? null : quote;
+    }
+    return false;
+  }
+
+  if (style === 'hash') {
+    return text.startsWith('#', trimStart) ? null : false;
+  }
+
+  if (style === 'ini') {
+    return text.startsWith('#', trimStart) || text.startsWith(';', trimStart) ? null : false;
+  }
+
+  if (style === 'lua') {
+    if (text.startsWith('--[[', trimStart)) {
+      return hasTokenInRange(text, ']]', trimStart + 4, trimEnd) ? null : ']]';
+    }
+    return text.startsWith('--', trimStart) ? null : false;
+  }
+
+  if (style === 'html' && text.startsWith('<!--', trimStart)) {
+    return hasTokenInRange(text, '-->', trimStart + 4, trimEnd) ? null : '-->';
+  }
+
+  return false;
+}
+
 function scanCodeAndConfigMetrics(text, classification) {
   if (!text) {
     return {
@@ -437,8 +651,12 @@ function scanCodeAndConfigMetrics(text, classification) {
     };
   }
 
-  const lines = text.split(/\r\n|\r|\n/);
-  const style = classification.commentStyle;
+  const safeClassification = isPlainObject(classification) ? classification : {};
+  const category = safeClassification.category;
+  const style = safeClassification.commentStyle ?? 'none';
+  const parsedJsonCounts =
+    safeClassification.subtype === 'json' ? countJsonKeysBounded(text) : null;
+
   let blankLines = 0;
   let commentLines = 0;
   let codeLines = 0;
@@ -447,111 +665,52 @@ function scanCodeAndConfigMetrics(text, classification) {
 
   let blockEnd = null;
 
-  for (const rawLine of lines) {
-    const trimmed = rawLine.trim();
-    if (trimmed.length === 0) {
+  forEachLineRange(text, (lineStart, lineEnd) => {
+    const trimStart = findTrimmedStart(text, lineStart, lineEnd);
+    const trimEnd = findTrimmedEnd(text, trimStart, lineEnd);
+    if (trimStart >= trimEnd) {
       if (blockEnd !== null) {
         commentLines++;
       } else {
         blankLines++;
       }
-      continue;
+      return;
     }
 
     if (blockEnd !== null) {
       commentLines++;
-      const endIdx = trimmed.indexOf(blockEnd);
-      if (endIdx !== -1) {
+      if (hasTokenInRange(text, blockEnd, trimStart, trimEnd)) {
         blockEnd = null;
       }
-      continue;
+      return;
     }
 
-    let isComment = false;
-    if (style === 'c') {
-      if (trimmed.startsWith('//')) {
-        isComment = true;
-      } else if (trimmed.startsWith('/*')) {
-        isComment = true;
-        if (!trimmed.includes('*/', 2)) {
-          blockEnd = '*/';
-        }
-      }
-    } else if (style === 'python') {
-      if (trimmed.startsWith('#')) {
-        isComment = true;
-      } else if (trimmed.startsWith('"""') || trimmed.startsWith("'''")) {
-        const quote = trimmed.slice(0, 3);
-        isComment = true;
-        if (trimmed.indexOf(quote, 3) === -1) {
-          blockEnd = quote;
-        }
-      }
-    } else if (style === 'hash') {
-      if (trimmed.startsWith('#')) {
-        isComment = true;
-      }
-    } else if (style === 'ini') {
-      if (trimmed.startsWith('#') || trimmed.startsWith(';')) {
-        isComment = true;
-      }
-    } else if (style === 'sql') {
-      if (trimmed.startsWith('--')) {
-        isComment = true;
-      } else if (trimmed.startsWith('/*')) {
-        isComment = true;
-        if (!trimmed.includes('*/', 2)) {
-          blockEnd = '*/';
-        }
-      }
-    } else if (style === 'lua') {
-      if (trimmed.startsWith('--[[')) {
-        isComment = true;
-        if (!trimmed.includes(']]', 4)) {
-          blockEnd = ']]';
-        }
-      } else if (trimmed.startsWith('--')) {
-        isComment = true;
-      }
-    } else if (style === 'html') {
-      if (trimmed.startsWith('<!--')) {
-        isComment = true;
-        if (!trimmed.includes('-->', 4)) {
-          blockEnd = '-->';
-        }
-      }
-    }
-
-    if (isComment) {
+    const commentBlockEnd = matchCommentStart(text, trimStart, trimEnd, style);
+    if (commentBlockEnd !== false) {
       commentLines++;
-      continue;
+      blockEnd = commentBlockEnd;
+      return;
     }
 
     codeLines++;
 
-    if (classification.category === 'code') {
-      for (const pat of DEFINITION_PATTERNS) {
-        if (pat.test(trimmed)) {
-          definitions++;
-          break;
+    if (category === 'code' || (category === 'config' && parsedJsonCounts === null)) {
+      const trimmed = text.slice(trimStart, trimEnd);
+      if (category === 'code') {
+        for (const pat of DEFINITION_PATTERNS) {
+          if (pat.test(trimmed)) {
+            definitions++;
+            break;
+          }
         }
-      }
-    } else if (classification.category === 'config') {
-      if (CONFIG_KEY_PATTERN.test(trimmed)) {
+      } else if (CONFIG_KEY_PATTERN.test(trimmed)) {
         lineKeyCount++;
       }
     }
-  }
+  });
 
-  let keys = lineKeyCount;
-  let topLevelKeys = null;
-  if (classification.subtype === 'json') {
-    const parsedJsonCounts = countJsonKeysBounded(text);
-    if (parsedJsonCounts !== null) {
-      keys = parsedJsonCounts.keys;
-      topLevelKeys = parsedJsonCounts.topLevelKeys;
-    }
-  }
+  const keys = parsedJsonCounts !== null ? parsedJsonCounts.keys : lineKeyCount;
+  const topLevelKeys = parsedJsonCounts !== null ? parsedJsonCounts.topLevelKeys : null;
 
   return {
     codeLines,
@@ -569,11 +728,14 @@ function scanCodeAndConfigMetrics(text, classification) {
  * @param {string} text
  * @param {ReturnType<typeof classifyFile>} [classification]
  */
-export function computeDocumentStats(text, classification = { category: 'prose', subtype: 'markdown', commentStyle: 'none' }) {
+export function computeDocumentStats(text, classification = DEFAULT_CLASSIFICATION) {
   const safeText = typeof text === 'string' ? text : '';
-  const includeProse = classification.category === 'prose';
+  const safeClassification = isPlainObject(classification)
+    ? classification
+    : DEFAULT_CLASSIFICATION;
+  const includeProse = safeClassification.category === 'prose';
   const raw = scanRawText(safeText, includeProse);
-  const bytes = Buffer.byteLength(safeText, 'utf8');
+  const bytes = getUtf8ByteLength(safeText);
   const estimatedTokens =
     raw.charactersWithSpaces === 0 ? 0 : Math.ceil(raw.charactersWithSpaces / 4);
 
@@ -592,7 +754,7 @@ export function computeDocumentStats(text, classification = { category: 'prose',
       paragraphs: raw.paragraphs,
       readingTimeMinutes
     };
-    if (classification.subtype === 'markdown') {
+    if (safeClassification.subtype === 'markdown') {
       const md = scanMarkdownExtras(safeText);
       prose.headings = md.headings;
       prose.codeBlocks = md.codeBlocks;
@@ -600,7 +762,7 @@ export function computeDocumentStats(text, classification = { category: 'prose',
     return { ...universal, prose, code: null };
   }
 
-  const code = scanCodeAndConfigMetrics(safeText, classification);
+  const code = scanCodeAndConfigMetrics(safeText, safeClassification);
   return { ...universal, prose: null, code };
 }
 
@@ -632,8 +794,9 @@ export function formatByteSize(bytes) {
  * @returns {string}
  */
 export function formatStatusText(stats, category = 'prose') {
+  const safeStats = isPlainObject(stats) ? stats : null;
   if (category === 'prose') {
-    const count = stats.prose?.words ?? 0;
+    const count = toNonNegativeCount(safeStats?.prose?.words);
     const formatted = count.toLocaleString('en-US');
     const label = `${formatted} ${count === 1 ? 'word' : 'words'}`;
     return label.length <= STATUS_BAR_TEXT_MAX_LENGTH
@@ -641,7 +804,7 @@ export function formatStatusText(stats, category = 'prose') {
       : `${formatted}w`.slice(0, STATUS_BAR_TEXT_MAX_LENGTH);
   }
 
-  const count = stats.lines ?? 0;
+  const count = toNonNegativeCount(safeStats?.lines);
   const formatted = count.toLocaleString('en-US');
   const label = `${formatted} ${count === 1 ? 'line' : 'lines'}`;
   return label.length <= STATUS_BAR_TEXT_MAX_LENGTH
@@ -659,9 +822,15 @@ export function formatStatusText(stats, category = 'prose') {
  * @returns {string}
  */
 export function formatStatsTooltip(stats, category = 'prose', languageLabel = '') {
-  const summary = formatStatusText(stats, category);
-  const tokens = `~${stats.estimatedTokens.toLocaleString('en-US')} tokens`;
-  const prefix = languageLabel ? `${languageLabel}: ${summary}` : summary;
+  const safeStats = isPlainObject(stats) ? stats : null;
+  const summary = formatStatusText(safeStats, category);
+  const tokenCount = toNonNegativeCount(safeStats?.estimatedTokens);
+  const tokens = `~${tokenCount.toLocaleString('en-US')} tokens`;
+  const safeLabel =
+    typeof languageLabel === 'string'
+      ? languageLabel.replace(/[\r\n\t\v\f\u2028\u2029]+/g, ' ').trim()
+      : '';
+  const prefix = safeLabel ? `${safeLabel}: ${summary}` : summary;
   const full = `${prefix} (${tokens}) - Click to toggle Document & Code Stats sidebar`;
   if (full.length <= STATUS_BAR_TOOLTIP_MAX_LENGTH) {
     return full;

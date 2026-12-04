@@ -4,7 +4,7 @@
   "execution": "trusted-worker",
   "id": "doc-stats",
   "name": "Document & Code Stats",
-  "version": "1.2.4",
+  "version": "1.2.8",
   "description": "Displays prose word counts and code line counts in the bottom-right status bar with a structured Document & Code Stats panel.",
   "author": {
     "name": "Valaciel",
