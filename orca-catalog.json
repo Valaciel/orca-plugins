@@ -16,7 +16,47 @@
       "categories": [
         "productivity"
       ],
-      "releases": []
+      "releases": [
+        {
+          "version": "1.3.2",
+          "commit": "2c77063e22cb248fb7cdf9ed4d5a10cac967ed30",
+          "contentHash": "c7a8d769e51d92f09df62aec2135ae5b89781c73763ef169df906f899546dc07",
+          "execution": "trusted-worker",
+          "minimumOrca": "1.4.248",
+          "name": "Document & Code Stats",
+          "contributes": [
+            {
+              "kind": "panels",
+              "name": "Document & Code Stats"
+            },
+            {
+              "kind": "commands",
+              "name": "Document & Code Stats: Toggle Right Sidebar"
+            },
+            {
+              "kind": "commands",
+              "name": "Document & Code Stats: Reset Settings to Defaults"
+            },
+            {
+              "kind": "statusBarItems",
+              "name": "doc-stats"
+            },
+            {
+              "kind": "events",
+              "name": "workspace.changed"
+            },
+            {
+              "kind": "hooks",
+              "name": "editor.save.before"
+            }
+          ],
+          "capabilities": [
+            "workspace:read",
+            "storage:own",
+            "settings:own"
+          ]
+        }
+      ]
     }
   ]
 }
