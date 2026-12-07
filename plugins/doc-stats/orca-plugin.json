@@ -4,7 +4,7 @@
   "execution": "trusted-worker",
   "id": "doc-stats",
   "name": "Document & Code Stats",
-  "version": "1.2.8",
+  "version": "1.3.2",
   "description": "Displays prose word counts and code line counts in the bottom-right status bar with a structured Document & Code Stats panel.",
   "author": {
     "name": "Valaciel",
@@ -51,6 +51,10 @@
         "id": "toggle-sidebar",
         "title": "Document & Code Stats: Toggle Right Sidebar",
         "action": "sidebar.right.toggle"
+      },
+      {
+        "id": "reset-settings",
+        "title": "Document & Code Stats: Reset Settings to Defaults"
       }
     ],
     "statusBarItems": [
@@ -59,6 +63,296 @@
         "tone": "neutral",
         "tooltip": "Document & Code Stats",
         "command": "toggle-sidebar"
+      }
+    ],
+    "settings": [
+      {
+        "key": "statusBarEnabled",
+        "title": "Show status bar indicator",
+        "description": "Display a single live metric in the bottom-right status bar on file save.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "statusBarProseMetric",
+        "title": "Prose & Markdown status bar metric",
+        "description": "Single metric shown in the status bar for Markdown and text files.",
+        "type": "string",
+        "enum": [
+          "words",
+          "lines",
+          "estimatedTokens",
+          "readingTime",
+          "sentences",
+          "charsWithSpaces"
+        ],
+        "enumLabels": [
+          "Words",
+          "Lines",
+          "Estimated Tokens",
+          "Reading Time",
+          "Sentences",
+          "Characters (spaces)"
+        ],
+        "default": "words"
+      },
+      {
+        "key": "statusBarCodeMetric",
+        "title": "Code & Config status bar metric",
+        "description": "Single metric shown in the status bar for code and configuration files.",
+        "type": "string",
+        "enum": [
+          "lines",
+          "codeLines",
+          "estimatedTokens",
+          "definitionsOrKeys",
+          "commentLines",
+          "charsWithSpaces"
+        ],
+        "enumLabels": [
+          "Lines",
+          "Code Lines",
+          "Estimated Tokens",
+          "Functions / Keys",
+          "Comment Lines",
+          "Characters (spaces)"
+        ],
+        "default": "lines"
+      },
+      {
+        "key": "readingSpeedWpm",
+        "title": "Reading speed (WPM)",
+        "description": "Words per minute used to calculate Reading Time (60 - 600).",
+        "type": "integer",
+        "minimum": 60,
+        "maximum": 600,
+        "default": 200
+      },
+      {
+        "key": "charsPerToken",
+        "title": "Characters per token",
+        "description": "Divisor used to estimate LLM tokens from character count (2 - 8).",
+        "type": "number",
+        "minimum": 2,
+        "maximum": 8,
+        "default": 4
+      },
+      {
+        "key": "watchTrackedFileOnDisk",
+        "title": "Watch tracked file on disk",
+        "description": "Auto-refresh when the last saved local file changes on disk (autosaves, agent edits). Skips remote SSH/runtime and WSL UNC paths.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "showLines",
+        "title": "Lines",
+        "description": "Universal card: total lines in the file.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "showCharsWithSpaces",
+        "title": "Chars (spaces)",
+        "description": "Universal card: total characters including whitespace.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "showCharsNoSpaces",
+        "title": "Chars (no spaces)",
+        "description": "Universal card: non-whitespace character count.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "showEstimatedTokens",
+        "title": "Est. Tokens",
+        "description": "Universal card: approximate token count (~chars / divisor).",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "showFileSize",
+        "title": "File Size",
+        "description": "Universal card: UTF-8 byte size formatted in B, KB, or MB.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "showMaxLineLength",
+        "title": "Longest Line",
+        "description": "Universal card: character length of the longest single line.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "showAvgLineLength",
+        "title": "Avg. Line Length",
+        "description": "Universal card: average non-newline characters per line.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "showLineEnding",
+        "title": "Line Endings",
+        "description": "Universal card: detected line ending style (LF, CRLF, CR, Mixed).",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "showIndentStyle",
+        "title": "Indentation",
+        "description": "Universal card: dominant leading indentation style (2 spaces, 4 spaces, Tabs, Mixed).",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "showWords",
+        "title": "Words",
+        "description": "Prose & Reading card: total word count.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "showParagraphs",
+        "title": "Paragraphs",
+        "description": "Prose & Reading card: paragraph blocks separated by blank lines.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "showReadingTime",
+        "title": "Reading Time",
+        "description": "Prose & Reading card: estimated reading duration.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "showMdHeadings",
+        "title": "Markdown Headings",
+        "description": "Prose & Reading card: ATX headings (# through ######) outside fenced blocks.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "showMdCodeBlocks",
+        "title": "Markdown Code Blocks",
+        "description": "Prose & Reading card: fenced code blocks in Markdown files.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "showSentences",
+        "title": "Sentences",
+        "description": "Prose & Reading card: sentence count outside fenced code blocks.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "showAvgWordsPerSentence",
+        "title": "Avg. Words / Sentence",
+        "description": "Prose & Reading card: average words per sentence.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "showSpeakingTime",
+        "title": "Speaking Time",
+        "description": "Prose & Reading card: estimated spoken delivery time (~130 WPM).",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "showMdTasks",
+        "title": "Markdown Tasks",
+        "description": "Prose & Reading card: completed vs total checklist items (- [x] / - [ ]).",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "showMdLinks",
+        "title": "Markdown Links",
+        "description": "Prose & Reading card: link references outside fenced code blocks.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "showMdImages",
+        "title": "Markdown Images",
+        "description": "Prose & Reading card: embedded image references outside fenced code blocks.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "showCodeLines",
+        "title": "Code Lines",
+        "description": "Code & Config cards: non-blank, non-comment lines.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "showCommentLines",
+        "title": "Comment Lines",
+        "description": "Code & Config cards: single-line and block comment lines.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "showBlankLines",
+        "title": "Blank Lines",
+        "description": "Code & Config cards: whitespace-only lines outside block comments.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "showDefinitions",
+        "title": "Functions / Classes",
+        "description": "Code Breakdown card: symbol definition count.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "showConfigKeys",
+        "title": "Config Keys",
+        "description": "Config Structure card: total keys across JSON, YAML, TOML, INI, and .env files.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "showConfigTopLevelKeys",
+        "title": "Top-level Config Keys",
+        "description": "Config Structure card: root object key count for JSON files.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "showCommentRatio",
+        "title": "Comment Ratio",
+        "description": "Code Breakdown card: percentage of non-blank lines occupied by comments.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "showTodoComments",
+        "title": "TODO / FIXME",
+        "description": "Code Breakdown card: TODO, FIXME, HACK, and XXX markers inside comments.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "showImports",
+        "title": "Imports / Includes",
+        "description": "Code Breakdown card: import, require, use, and include directives.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "showConfigMaxDepth",
+        "title": "Config Max Depth",
+        "description": "Config Structure card: maximum nesting depth in parsed JSON.",
+        "type": "boolean",
+        "default": false
       }
     ],
     "events": [
@@ -70,6 +364,7 @@
   },
   "capabilities": [
     { "kind": "workspace:read" },
-    { "kind": "storage:own" }
+    { "kind": "storage:own" },
+    { "kind": "settings:own" }
   ]
 }

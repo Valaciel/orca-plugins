@@ -4,7 +4,7 @@ Plugins for [Orca](https://github.com/stablyai/orca), structured as an Orca cata
 
 | Plugin | What it adds |
 | --- | --- |
-| [Document & Code Stats](plugins/doc-stats) | Displays prose word counts and code line counts in the bottom-right status bar with a structured statistics panel |
+| [Document & Code Stats](plugins/doc-stats) | Displays a configurable single metric in the bottom-right status bar with a structured Document & Code Stats panel, native plugin settings, opt-in local file watcher, and per-workspace snapshot isolation |
 
 ## Install
 
@@ -30,4 +30,4 @@ orca plugin dev load plugins/doc-stats
    ```sh
    orca plugin validate orca-catalog.json
    ```
-6. For `https://orca.dev/plugins/add`, tag the release (`git tag -a v1.2.0 -m v1.2.0 && git push origin v1.2.0`) or submit the `Valaciel/orca-plugins` catalog entry to `stablyai/orca-community-plugins`.
+6. For `https://orca.dev/plugins/add`, tag the release (`git tag -a v1.3.2 -m v1.3.2 && git push origin v1.3.2`) or submit the `Valaciel/orca-plugins` catalog entry to `stablyai/orca-community-plugins`.

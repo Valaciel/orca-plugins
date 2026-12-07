@@ -1,3 +1,10 @@
+import {
+  DEFAULT_SPEAKING_SPEED_WPM,
+  estimateMinutes,
+  estimateTokens,
+  normalizeSettings
+} from './settings.js';
+
 export const STATUS_BAR_TEXT_MAX_LENGTH = 64;
 export const STATUS_BAR_TOOLTIP_MAX_LENGTH = 256;
 export const MAX_DISPLAY_FILE_NAME_LENGTH = 128;
@@ -188,6 +195,20 @@ const DEFINITION_PATTERNS = [
   /^[A-Za-z_][A-Za-z0-9_]*\s*\(\)\s*\{/
 ];
 
+const IMPORT_PATTERNS = [
+  /^import\s+(?:type\s+)?(?:\{|["']|[A-Za-z_$*])/,
+  /^import\s*\(/,
+  /^from\s+\S+\s+import\b/,
+  /^(?:const|let|var)\s+.+=\s*require\(/,
+  /^require\s+['"]/,
+  /^#\s*include\s+[<"]/,
+  /^use\s+[A-Za-z_:]/,
+  /^using\s+[A-Za-z_]/,
+  /^source\s+\S+/
+];
+
+const TODO_TOKENS = ['TODO', 'FIXME', 'HACK', 'XXX'];
+
 const CONFIG_KEY_PATTERN = /^(?:-\s+)?(?:"[^"]+"|'[^']+'|[A-Za-z0-9_.-]+)\s*[:=]/;
 
 /**
@@ -337,6 +358,31 @@ function isWhitespaceCode(code) {
   return code >= 8192 && code <= 8202;
 }
 
+function isDigitCode(code) {
+  return code >= 48 && code <= 57;
+}
+
+function isIdentifierCode(code) {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 95
+  );
+}
+
+function isSentenceTrailIgnoredCode(code) {
+  return (
+    code === 34 || // "
+    code === 39 || // '
+    code === 41 || // )
+    code === 93 || // ]
+    code === 42 || // *
+    code === 95 || // _
+    code === 96    // `
+  );
+}
+
 function forEachLineRange(text, callback) {
   const len = text.length;
   let lineStart = 0;
@@ -399,20 +445,164 @@ function hasTokenInRange(text, token, start, end) {
   return false;
 }
 
+function indexOfCharInRange(text, charCode, start, end) {
+  for (let i = start; i < end; i++) {
+    if (text.charCodeAt(i) === charCode) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function matchAsciiWordAt(text, idx, token, start, end) {
+  const tokenLen = token.length;
+  if (idx + tokenLen > end) {
+    return false;
+  }
+  if (idx > start && isIdentifierCode(text.charCodeAt(idx - 1))) {
+    return false;
+  }
+  if (idx + tokenLen < end && isIdentifierCode(text.charCodeAt(idx + tokenLen))) {
+    return false;
+  }
+  for (let j = 1; j < tokenLen; j++) {
+    if (text.charCodeAt(idx + j) !== token.charCodeAt(j)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function countTodoMarkersInRange(text, start, end) {
+  let count = 0;
+  for (let i = start; i <= end - 3; i++) {
+    const code = text.charCodeAt(i);
+    let matchedToken = null;
+    if (code === 84) {
+      matchedToken = 'TODO';
+    } else if (code === 70) {
+      matchedToken = 'FIXME';
+    } else if (code === 72) {
+      matchedToken = 'HACK';
+    } else if (code === 88) {
+      matchedToken = 'XXX';
+    }
+    if (matchedToken !== null && matchAsciiWordAt(text, i, matchedToken, start, end)) {
+      count++;
+      i += matchedToken.length - 1;
+    }
+  }
+  return count;
+}
+
+function resolveLineEnding(lfCount, crlfCount, crCount) {
+  const kinds = (lfCount > 0 ? 1 : 0) + (crlfCount > 0 ? 1 : 0) + (crCount > 0 ? 1 : 0);
+  if (kinds === 0) {
+    return 'None';
+  }
+  if (kinds > 1) {
+    return 'Mixed';
+  }
+  if (crlfCount > 0) {
+    return 'CRLF';
+  }
+  if (lfCount > 0) {
+    return 'LF';
+  }
+  return 'CR';
+}
+
+function resolveIndentStyle(tabLines, spaceLines, oddTwoSpaceLines, fourMultipleLines, mixedIndentLines) {
+  if (tabLines + spaceLines + mixedIndentLines === 0) {
+    return 'None';
+  }
+  if (mixedIndentLines > 0 || (tabLines > 0 && spaceLines > 0)) {
+    return 'Mixed';
+  }
+  if (tabLines > 0) {
+    return 'Tabs';
+  }
+  if (oddTwoSpaceLines > 0) {
+    return 'Spaces (2)';
+  }
+  if (fourMultipleLines > 0) {
+    return 'Spaces (4)';
+  }
+  return 'Spaces';
+}
+
+function advanceSentenceState(text, idx, code, end, state) {
+  if (state.trackInlineCode && code === 96) {
+    state.inInlineCode = !state.inInlineCode;
+    state.hasWordInSentence = true;
+    state.inSentenceEndRun = false;
+    return;
+  }
+  if (state.inInlineCode) {
+    return;
+  }
+
+  if (code === 46 || code === 33 || code === 63) {
+    if (
+      (code === 46 &&
+        idx + 1 < end &&
+        (isIdentifierCode(text.charCodeAt(idx + 1)) || text.charCodeAt(idx + 1) === 47)) ||
+      (code === 33 && idx + 1 < end && text.charCodeAt(idx + 1) === 91)
+    ) {
+      state.hasWordInSentence = true;
+      state.inSentenceEndRun = false;
+      return;
+    }
+    if (state.hasWordInSentence && !state.inSentenceEndRun) {
+      state.sentences++;
+      state.inSentenceEndRun = true;
+      state.hasWordInSentence = false;
+    }
+    return;
+  }
+
+  if (isWhitespaceCode(code) || isSentenceTrailIgnoredCode(code)) {
+    return;
+  }
+
+  state.hasWordInSentence = true;
+  state.inSentenceEndRun = false;
+}
+
+function scanSentencesIntoState(text, start, end, state) {
+  state.inInlineCode = false;
+  for (let i = start; i < end; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < end) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i++;
+      }
+    }
+    advanceSentenceState(text, i, code, end, state);
+  }
+}
+
 /**
- * Compute universal raw counts in a single O(N) pass.
+ * Compute universal raw counts and optional non-markdown sentence count in a single O(N) pass.
  *
  * @param {string} text
  * @param {boolean} includeProseCounts
+ * @param {boolean} [countSentencesRaw]
  */
-function scanRawText(text, includeProseCounts) {
+function scanRawText(text, includeProseCounts, countSentencesRaw = false) {
   if (typeof text !== 'string' || text.length === 0) {
     return {
       lines: 0,
       charactersWithSpaces: 0,
       charactersNoSpaces: 0,
+      maxLineLength: 0,
+      avgLineLength: 0,
+      lineEnding: 'None',
+      indentStyle: 'None',
       words: 0,
-      paragraphs: 0
+      paragraphs: 0,
+      sentences: 0
     };
   }
 
@@ -422,10 +612,36 @@ function scanRawText(text, includeProseCounts) {
   let charactersNoSpaces = 0;
   let words = 0;
   let paragraphs = 0;
+  let maxLineLength = 0;
+  let totalLineCols = 0;
+  let currentLineCols = 0;
+
+  let lfCount = 0;
+  let crlfCount = 0;
+  let crCount = 0;
+
+  let atLineStart = true;
+  let leadingSpaces = 0;
+  let leadingTabs = 0;
+  let tabLines = 0;
+  let spaceLines = 0;
+  let oddTwoSpaceLines = 0;
+  let fourMultipleLines = 0;
+  let mixedIndentLines = 0;
 
   let inWord = false;
   let inParagraph = false;
   let consecutiveNewlines = 0;
+
+  const sentenceState = countSentencesRaw
+    ? {
+        sentences: 0,
+        hasWordInSentence: false,
+        inSentenceEndRun: false,
+        trackInlineCode: false,
+        inInlineCode: false
+      }
+    : null;
 
   for (let i = 0; i < len; i++) {
     const code = text.charCodeAt(i);
@@ -445,8 +661,23 @@ function scanRawText(text, includeProseCounts) {
     if (isCr || isLf || isLineSep) {
       if (isCr && i + 1 < len && text.charCodeAt(i + 1) === 10) {
         charactersWithSpaces++;
+        crlfCount++;
         i++;
+      } else if (isCr) {
+        crCount++;
+      } else if (isLf) {
+        lfCount++;
       }
+
+      if (currentLineCols > maxLineLength) {
+        maxLineLength = currentLineCols;
+      }
+      totalLineCols += currentLineCols;
+      currentLineCols = 0;
+      atLineStart = true;
+      leadingSpaces = 0;
+      leadingTabs = 0;
+
       if (inWord) {
         inWord = false;
       }
@@ -456,6 +687,45 @@ function scanRawText(text, includeProseCounts) {
         inParagraph = false;
       }
       continue;
+    }
+
+    currentLineCols++;
+
+    if (atLineStart) {
+      if (code === 32) {
+        leadingSpaces++;
+        if (inWord) {
+          inWord = false;
+        }
+        continue;
+      }
+      if (code === 9) {
+        leadingTabs++;
+        if (inWord) {
+          inWord = false;
+        }
+        continue;
+      }
+      if (isWhitespaceCode(code)) {
+        if (inWord) {
+          inWord = false;
+        }
+        continue;
+      }
+      // First non-whitespace character on the line
+      atLineStart = false;
+      if (leadingTabs > 0 && leadingSpaces > 0) {
+        mixedIndentLines++;
+      } else if (leadingTabs > 0) {
+        tabLines++;
+      } else if (leadingSpaces > 0) {
+        spaceLines++;
+        if (leadingSpaces % 4 === 2) {
+          oddTwoSpaceLines++;
+        } else if (leadingSpaces >= 4 && leadingSpaces % 4 === 0) {
+          fourMultipleLines++;
+        }
+      }
     }
 
     if (isWhitespaceCode(code)) {
@@ -476,25 +746,142 @@ function scanRawText(text, includeProseCounts) {
         paragraphs++;
       }
       consecutiveNewlines = 0;
+      if (sentenceState) {
+        advanceSentenceState(text, i, code, len, sentenceState);
+      }
     }
   }
+
+  if (currentLineCols > maxLineLength) {
+    maxLineLength = currentLineCols;
+  }
+  totalLineCols += currentLineCols;
+  const avgLineLength = lines > 0 ? Math.round(totalLineCols / lines) : 0;
 
   return {
     lines,
     charactersWithSpaces,
     charactersNoSpaces,
+    maxLineLength,
+    avgLineLength,
+    lineEnding: resolveLineEnding(lfCount, crlfCount, crCount),
+    indentStyle: resolveIndentStyle(
+      tabLines,
+      spaceLines,
+      oddTwoSpaceLines,
+      fourMultipleLines,
+      mixedIndentLines
+    ),
     words,
-    paragraphs
+    paragraphs,
+    sentences: sentenceState ? sentenceState.sentences : 0
   };
+}
+
+function matchMarkdownTaskAt(text, pos, lineEnd) {
+  let cursor = pos;
+  const marker = text.charCodeAt(cursor);
+  if (marker === 45 || marker === 42 || marker === 43) {
+    cursor++;
+  } else if (isDigitCode(marker)) {
+    while (cursor < lineEnd && isDigitCode(text.charCodeAt(cursor))) {
+      cursor++;
+    }
+    if (cursor >= lineEnd || (text.charCodeAt(cursor) !== 46 && text.charCodeAt(cursor) !== 41)) {
+      return null;
+    }
+    cursor++;
+  } else {
+    return null;
+  }
+
+  if (cursor >= lineEnd || !isWhitespaceCode(text.charCodeAt(cursor))) {
+    return null;
+  }
+  cursor = findTrimmedStart(text, cursor, lineEnd);
+  if (cursor + 2 >= lineEnd || text.charCodeAt(cursor) !== 91 || text.charCodeAt(cursor + 2) !== 93) {
+    return null;
+  }
+  const stateCode = text.charCodeAt(cursor + 1);
+  if (stateCode !== 32 && stateCode !== 120 && stateCode !== 88) {
+    return null;
+  }
+  if (cursor + 3 < lineEnd && !isWhitespaceCode(text.charCodeAt(cursor + 3))) {
+    return null;
+  }
+  return stateCode === 120 || stateCode === 88 ? 'done' : 'open';
+}
+
+function scanMarkdownLineLinksAndImages(text, pos, lineEnd, counters) {
+  let inInlineCode = false;
+  for (let i = pos; i < lineEnd; i++) {
+    const code = text.charCodeAt(i);
+    if (code === 92) {
+      i++;
+      continue;
+    }
+    if (code === 96) {
+      inInlineCode = !inInlineCode;
+      continue;
+    }
+    if (inInlineCode) {
+      continue;
+    }
+    if (code === 93 && i + 1 < lineEnd && text.charCodeAt(i + 1) === 40) {
+      // Find matching unescaped '[' earlier on the line (without crossing newline)
+      let openBracket = -1;
+      for (let j = i - 1; j >= pos; j--) {
+        const ch = text.charCodeAt(j);
+        if (ch === 91 && (j === pos || text.charCodeAt(j - 1) !== 92)) {
+          openBracket = j;
+          break;
+        }
+        if (ch === 93 || ch === 96) {
+          break;
+        }
+      }
+      if (openBracket !== -1) {
+        const closeParen = indexOfCharInRange(text, 41, i + 2, lineEnd);
+        if (closeParen !== -1) {
+          const isImage = openBracket > pos && text.charCodeAt(openBracket - 1) === 33;
+          if (isImage) {
+            counters.images++;
+          } else {
+            counters.links++;
+          }
+          i = closeParen;
+        }
+      }
+    }
+  }
 }
 
 function scanMarkdownExtras(text) {
   if (!text) {
-    return { headings: 0, codeBlocks: 0 };
+    return {
+      headings: 0,
+      codeBlocks: 0,
+      sentences: 0,
+      tasksDone: 0,
+      tasksTotal: 0,
+      links: 0,
+      images: 0
+    };
   }
 
   let headings = 0;
   let codeBlocks = 0;
+  let tasksDone = 0;
+  let tasksTotal = 0;
+  const linkCounters = { links: 0, images: 0 };
+  const sentenceState = {
+    sentences: 0,
+    hasWordInSentence: false,
+    inSentenceEndRun: false,
+    trackInlineCode: true,
+    inInlineCode: false
+  };
+
   let activeFenceChar = 0;
   let activeFenceLength = 0;
 
@@ -531,7 +918,11 @@ function scanMarkdownExtras(text) {
       }
     }
 
-    if (!activeFenceChar && firstCode === 35) {
+    if (activeFenceChar) {
+      return;
+    }
+
+    if (firstCode === 35) {
       let hashCount = 1;
       while (
         hashCount <= 6 &&
@@ -547,9 +938,28 @@ function scanMarkdownExtras(text) {
         headings++;
       }
     }
+
+    const taskState = matchMarkdownTaskAt(text, pos, lineEnd);
+    if (taskState !== null) {
+      tasksTotal++;
+      if (taskState === 'done') {
+        tasksDone++;
+      }
+    }
+
+    scanMarkdownLineLinksAndImages(text, pos, lineEnd, linkCounters);
+    scanSentencesIntoState(text, pos, lineEnd, sentenceState);
   });
 
-  return { headings, codeBlocks };
+  return {
+    headings,
+    codeBlocks,
+    sentences: sentenceState.sentences,
+    tasksDone,
+    tasksTotal,
+    links: linkCounters.links,
+    images: linkCounters.images
+  };
 }
 
 function countJsonKeysBounded(text) {
@@ -559,32 +969,39 @@ function countJsonKeysBounded(text) {
   try {
     const parsed = JSON.parse(text);
     if (typeof parsed !== 'object' || parsed === null) {
-      return { keys: 0, topLevelKeys: 0 };
+      return { keys: 0, topLevelKeys: 0, maxDepth: 0 };
     }
     const topLevelKeys = Array.isArray(parsed) ? 0 : Object.keys(parsed).length;
     let keys = 0;
-    const stack = [parsed];
+    let maxDepth = 0;
+    const stack = [[parsed, 0]];
     while (stack.length > 0) {
-      const curr = stack.pop();
+      const [curr, depth] = stack.pop();
       if (Array.isArray(curr)) {
+        if (curr.length > 0 && depth + 1 > maxDepth) {
+          maxDepth = depth + 1;
+        }
         for (let i = 0; i < curr.length; i++) {
           const item = curr[i];
           if (typeof item === 'object' && item !== null) {
-            stack.push(item);
+            stack.push([item, depth + 1]);
           }
         }
       } else if (typeof curr === 'object' && curr !== null) {
         const objKeys = Object.keys(curr);
+        if (objKeys.length > 0 && depth + 1 > maxDepth) {
+          maxDepth = depth + 1;
+        }
         keys += objKeys.length;
         for (const k of objKeys) {
           const val = curr[k];
           if (typeof val === 'object' && val !== null) {
-            stack.push(val);
+            stack.push([val, depth + 1]);
           }
         }
       }
     }
-    return { keys, topLevelKeys };
+    return { keys, topLevelKeys, maxDepth };
   } catch {
     return null;
   }
@@ -645,9 +1062,13 @@ function scanCodeAndConfigMetrics(text, classification) {
       codeLines: 0,
       commentLines: 0,
       blankLines: 0,
+      commentRatioPct: 0,
       definitions: 0,
+      imports: 0,
+      todoCount: 0,
       keys: 0,
-      topLevelKeys: null
+      topLevelKeys: null,
+      maxDepth: null
     };
   }
 
@@ -661,6 +1082,8 @@ function scanCodeAndConfigMetrics(text, classification) {
   let commentLines = 0;
   let codeLines = 0;
   let definitions = 0;
+  let imports = 0;
+  let todoCount = 0;
   let lineKeyCount = 0;
 
   let blockEnd = null;
@@ -679,6 +1102,7 @@ function scanCodeAndConfigMetrics(text, classification) {
 
     if (blockEnd !== null) {
       commentLines++;
+      todoCount += countTodoMarkersInRange(text, trimStart, trimEnd);
       if (hasTokenInRange(text, blockEnd, trimStart, trimEnd)) {
         blockEnd = null;
       }
@@ -688,6 +1112,7 @@ function scanCodeAndConfigMetrics(text, classification) {
     const commentBlockEnd = matchCommentStart(text, trimStart, trimEnd, style);
     if (commentBlockEnd !== false) {
       commentLines++;
+      todoCount += countTodoMarkersInRange(text, trimStart, trimEnd);
       blockEnd = commentBlockEnd;
       return;
     }
@@ -703,6 +1128,24 @@ function scanCodeAndConfigMetrics(text, classification) {
             break;
           }
         }
+        const firstCode = text.charCodeAt(trimStart);
+        const maybeImport =
+          firstCode === 105 || // i
+          firstCode === 102 || // f
+          firstCode === 114 || // r
+          firstCode === 35 ||  // #
+          firstCode === 117 || // u
+          firstCode === 115 || // s
+          ((firstCode === 99 || firstCode === 108 || firstCode === 118) &&
+            hasTokenInRange(text, 'require(', trimStart, trimEnd));
+        if (maybeImport) {
+          for (const pat of IMPORT_PATTERNS) {
+            if (pat.test(trimmed)) {
+              imports++;
+              break;
+            }
+          }
+        }
       } else if (CONFIG_KEY_PATTERN.test(trimmed)) {
         lineKeyCount++;
       }
@@ -711,14 +1154,21 @@ function scanCodeAndConfigMetrics(text, classification) {
 
   const keys = parsedJsonCounts !== null ? parsedJsonCounts.keys : lineKeyCount;
   const topLevelKeys = parsedJsonCounts !== null ? parsedJsonCounts.topLevelKeys : null;
+  const maxDepth = parsedJsonCounts !== null ? parsedJsonCounts.maxDepth : null;
+  const nonBlankLines = codeLines + commentLines;
+  const commentRatioPct = nonBlankLines > 0 ? Math.round((commentLines / nonBlankLines) * 100) : 0;
 
   return {
     codeLines,
     commentLines,
     blankLines,
+    commentRatioPct,
     definitions,
+    imports,
+    todoCount,
     keys,
-    topLevelKeys
+    topLevelKeys,
+    maxDepth
   };
 }
 
@@ -734,32 +1184,67 @@ export function computeDocumentStats(text, classification = DEFAULT_CLASSIFICATI
     ? classification
     : DEFAULT_CLASSIFICATION;
   const includeProse = safeClassification.category === 'prose';
-  const raw = scanRawText(safeText, includeProse);
+  const isMarkdown = includeProse && safeClassification.subtype === 'markdown';
+  const raw = scanRawText(safeText, includeProse, includeProse && !isMarkdown);
   const bytes = getUtf8ByteLength(safeText);
-  const estimatedTokens =
-    raw.charactersWithSpaces === 0 ? 0 : Math.ceil(raw.charactersWithSpaces / 4);
+  const estimatedTokens = estimateTokens(raw.charactersWithSpaces);
 
   const universal = {
     lines: raw.lines,
     charactersWithSpaces: raw.charactersWithSpaces,
     charactersNoSpaces: raw.charactersNoSpaces,
     estimatedTokens,
-    bytes
+    bytes,
+    maxLineLength: raw.maxLineLength,
+    avgLineLength: raw.avgLineLength,
+    lineEnding: raw.lineEnding,
+    indentStyle: raw.indentStyle
   };
 
   if (includeProse) {
-    const readingTimeMinutes = raw.words === 0 ? 0 : Math.max(1, Math.ceil(raw.words / 200));
-    const prose = {
-      words: raw.words,
-      paragraphs: raw.paragraphs,
-      readingTimeMinutes
-    };
-    if (safeClassification.subtype === 'markdown') {
+    const readingTimeMinutes = estimateMinutes(raw.words);
+    const speakingTimeMinutes = estimateMinutes(raw.words, DEFAULT_SPEAKING_SPEED_WPM);
+
+    if (isMarkdown) {
       const md = scanMarkdownExtras(safeText);
-      prose.headings = md.headings;
-      prose.codeBlocks = md.codeBlocks;
+      const sentences = md.sentences;
+      const avgWordsPerSentence =
+        sentences > 0 ? Number((raw.words / sentences).toFixed(1)) : 0;
+      return {
+        ...universal,
+        prose: {
+          words: raw.words,
+          paragraphs: raw.paragraphs,
+          readingTimeMinutes,
+          speakingTimeMinutes,
+          sentences,
+          avgWordsPerSentence,
+          headings: md.headings,
+          codeBlocks: md.codeBlocks,
+          tasksDone: md.tasksDone,
+          tasksTotal: md.tasksTotal,
+          links: md.links,
+          images: md.images
+        },
+        code: null
+      };
     }
-    return { ...universal, prose, code: null };
+
+    const sentences = raw.sentences;
+    const avgWordsPerSentence =
+      sentences > 0 ? Number((raw.words / sentences).toFixed(1)) : 0;
+    return {
+      ...universal,
+      prose: {
+        words: raw.words,
+        paragraphs: raw.paragraphs,
+        readingTimeMinutes,
+        speakingTimeMinutes,
+        sentences,
+        avgWordsPerSentence
+      },
+      code: null
+    };
   }
 
   const code = scanCodeAndConfigMetrics(safeText, safeClassification);
@@ -785,31 +1270,95 @@ export function formatByteSize(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+function formatCountWithUnit(count, singular, plural, compactSuffix) {
+  const safe = toNonNegativeCount(count);
+  const formatted = safe.toLocaleString('en-US');
+  const label = `${formatted} ${safe === 1 ? singular : plural}`;
+  return label.length <= STATUS_BAR_TEXT_MAX_LENGTH
+    ? label
+    : `${formatted}${compactSuffix}`.slice(0, STATUS_BAR_TEXT_MAX_LENGTH);
+}
+
+function resolveTokenCount(safeStats, charsPerToken) {
+  const charsWithSpaces = toNonNegativeCount(safeStats?.charactersWithSpaces);
+  if (charsWithSpaces > 0) {
+    return estimateTokens(charsWithSpaces, charsPerToken);
+  }
+  return toNonNegativeCount(safeStats?.estimatedTokens);
+}
+
 /**
  * Format compact status bar text within Orca's 64-character limit.
- * Prose files show "{n} words"; code/config files show "{n} lines".
+ * Always displays a single metric selected per category (Prose vs Code/Config).
  *
  * @param {ReturnType<typeof computeDocumentStats>} stats
  * @param {'prose' | 'code' | 'config'} category
+ * @param {Record<string, unknown>} [rawSettings]
  * @returns {string}
  */
-export function formatStatusText(stats, category = 'prose') {
+export function formatStatusText(stats, category = 'prose', rawSettings = undefined) {
   const safeStats = isPlainObject(stats) ? stats : null;
+  const settings = normalizeSettings(rawSettings);
+  const charsWithSpaces = toNonNegativeCount(safeStats?.charactersWithSpaces);
+  const tokens = resolveTokenCount(safeStats, settings.charsPerToken);
+
   if (category === 'prose') {
-    const count = toNonNegativeCount(safeStats?.prose?.words);
-    const formatted = count.toLocaleString('en-US');
-    const label = `${formatted} ${count === 1 ? 'word' : 'words'}`;
-    return label.length <= STATUS_BAR_TEXT_MAX_LENGTH
-      ? label
-      : `${formatted}w`.slice(0, STATUS_BAR_TEXT_MAX_LENGTH);
+    const words = toNonNegativeCount(safeStats?.prose?.words);
+    switch (settings.statusBarProseMetric) {
+      case 'lines':
+        return formatCountWithUnit(safeStats?.lines, 'line', 'lines', 'L');
+      case 'estimatedTokens': {
+        const formatted = tokens.toLocaleString('en-US');
+        const label = `~${formatted} ${tokens === 1 ? 'token' : 'tokens'}`;
+        return label.length <= STATUS_BAR_TEXT_MAX_LENGTH
+          ? label
+          : `~${formatted}t`.slice(0, STATUS_BAR_TEXT_MAX_LENGTH);
+      }
+      case 'readingTime': {
+        if (words <= 0) {
+          return '0 min read';
+        }
+        if (words < settings.readingSpeedWpm) {
+          return '< 1 min read';
+        }
+        const mins = estimateMinutes(words, settings.readingSpeedWpm);
+        const label = `~${mins.toLocaleString('en-US')} min read`;
+        return label.length <= STATUS_BAR_TEXT_MAX_LENGTH
+          ? label
+          : `~${mins}m`.slice(0, STATUS_BAR_TEXT_MAX_LENGTH);
+      }
+      case 'sentences':
+        return formatCountWithUnit(safeStats?.prose?.sentences, 'sentence', 'sentences', 's');
+      case 'charsWithSpaces':
+        return formatCountWithUnit(charsWithSpaces, 'char', 'chars', 'c');
+      case 'words':
+      default:
+        return formatCountWithUnit(words, 'word', 'words', 'w');
+    }
   }
 
-  const count = toNonNegativeCount(safeStats?.lines);
-  const formatted = count.toLocaleString('en-US');
-  const label = `${formatted} ${count === 1 ? 'line' : 'lines'}`;
-  return label.length <= STATUS_BAR_TEXT_MAX_LENGTH
-    ? label
-    : `${formatted}L`.slice(0, STATUS_BAR_TEXT_MAX_LENGTH);
+  switch (settings.statusBarCodeMetric) {
+    case 'codeLines':
+      return formatCountWithUnit(safeStats?.code?.codeLines, 'code line', 'code lines', 'CL');
+    case 'estimatedTokens': {
+      const formatted = tokens.toLocaleString('en-US');
+      const label = `~${formatted} ${tokens === 1 ? 'token' : 'tokens'}`;
+      return label.length <= STATUS_BAR_TEXT_MAX_LENGTH
+        ? label
+        : `~${formatted}t`.slice(0, STATUS_BAR_TEXT_MAX_LENGTH);
+    }
+    case 'definitionsOrKeys':
+      return category === 'config'
+        ? formatCountWithUnit(safeStats?.code?.keys, 'key', 'keys', 'k')
+        : formatCountWithUnit(safeStats?.code?.definitions, 'def', 'defs', 'd');
+    case 'commentLines':
+      return formatCountWithUnit(safeStats?.code?.commentLines, 'comment', 'comments', 'cm');
+    case 'charsWithSpaces':
+      return formatCountWithUnit(charsWithSpaces, 'char', 'chars', 'c');
+    case 'lines':
+    default:
+      return formatCountWithUnit(safeStats?.lines, 'line', 'lines', 'L');
+  }
 }
 
 /**
@@ -819,12 +1368,19 @@ export function formatStatusText(stats, category = 'prose') {
  * @param {ReturnType<typeof computeDocumentStats>} stats
  * @param {'prose' | 'code' | 'config'} category
  * @param {string} [languageLabel]
+ * @param {Record<string, unknown>} [rawSettings]
  * @returns {string}
  */
-export function formatStatsTooltip(stats, category = 'prose', languageLabel = '') {
+export function formatStatsTooltip(
+  stats,
+  category = 'prose',
+  languageLabel = '',
+  rawSettings = undefined
+) {
   const safeStats = isPlainObject(stats) ? stats : null;
-  const summary = formatStatusText(safeStats, category);
-  const tokenCount = toNonNegativeCount(safeStats?.estimatedTokens);
+  const settings = normalizeSettings(rawSettings);
+  const summary = formatStatusText(safeStats, category, settings);
+  const tokenCount = resolveTokenCount(safeStats, settings.charsPerToken);
   const tokens = `~${tokenCount.toLocaleString('en-US')} tokens`;
   const safeLabel =
     typeof languageLabel === 'string'

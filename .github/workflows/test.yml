@@ -16,6 +16,6 @@ jobs:
         with:
           node-version: "20"
       - name: Syntax check
-        run: node --check plugins/doc-stats/src/stats.mjs plugins/doc-stats/src/scheduler.mjs plugins/doc-stats/src/main.mjs
+        run: node --check plugins/doc-stats/src/settings.js plugins/doc-stats/src/stats.mjs plugins/doc-stats/src/scheduler.mjs plugins/doc-stats/src/watcher.mjs plugins/doc-stats/src/main.mjs
       - name: Run plugin tests
         run: npm --prefix plugins/doc-stats test

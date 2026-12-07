@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { DEFAULT_SETTINGS } from '../src/settings.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const pluginRoot = path.resolve(__dirname, '..');
@@ -56,6 +57,10 @@ test('orca-plugin.json conforms to Orca manifest v2 rules for doc-stats', () => 
       id: 'toggle-sidebar',
       title: 'Document & Code Stats: Toggle Right Sidebar',
       action: 'sidebar.right.toggle'
+    },
+    {
+      id: 'reset-settings',
+      title: 'Document & Code Stats: Reset Settings to Defaults'
     }
   ]);
 
@@ -73,13 +78,35 @@ test('orca-plugin.json conforms to Orca manifest v2 rules for doc-stats', () => 
   assert.equal(item.command, 'toggle-sidebar');
   assert.ok((item.tooltip ?? '').length <= 256);
 
+  const settings = manifest.contributes?.settings;
+  assert.ok(Array.isArray(settings) && settings.length > 0 && settings.length <= 64);
+  const seenKeys = new Set();
+  for (const entry of settings) {
+    assert.match(entry.key ?? '', /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/);
+    assert.ok(!seenKeys.has(entry.key), `duplicate setting key: ${entry.key}`);
+    seenKeys.add(entry.key);
+    assert.ok(typeof entry.title === 'string' && entry.title.length >= 1 && entry.title.length <= 120);
+    assert.ok(['string', 'number', 'integer', 'boolean'].includes(entry.type));
+    assert.ok(entry.key in DEFAULT_SETTINGS, `setting key missing from DEFAULT_SETTINGS: ${entry.key}`);
+    assert.equal(entry.default, DEFAULT_SETTINGS[entry.key]);
+    if (entry.enum) {
+      assert.ok(Array.isArray(entry.enum) && entry.enum.length >= 1 && entry.enum.length <= 64);
+      assert.ok(entry.enum.includes(entry.default));
+      if (entry.enumLabels) {
+        assert.equal(entry.enumLabels.length, entry.enum.length);
+      }
+    }
+  }
+  assert.equal(seenKeys.size, Object.keys(DEFAULT_SETTINGS).length);
+
   assert.deepEqual(manifest.contributes?.events, [{ on: 'workspace.changed' }]);
   assert.deepEqual(manifest.contributes?.hooks, [
     { event: 'editor.save.before', onError: 'pass' }
   ]);
   assert.deepEqual(manifest.capabilities, [
     { kind: 'workspace:read' },
-    { kind: 'storage:own' }
+    { kind: 'storage:own' },
+    { kind: 'settings:own' }
   ]);
 });
 
@@ -89,7 +116,7 @@ test('worker entrypoint exposes default activate and deactivate functions', asyn
   assert.equal(typeof mod.deactivate, 'function');
 });
 
-test('panel entrypoint organizes sections, stale notice, and safe filename handling', () => {
+test('panel entrypoint organizes sections, bottom stale notice, and safe filename handling', () => {
   const panelSrc = fs.readFileSync(path.join(pluginRoot, 'src/panel.tsx'), 'utf8');
   assert.match(panelSrc, /export default function DocumentStatsPanel/);
   assert.match(panelSrc, /persist:\s*'storage'/);
@@ -100,6 +127,13 @@ test('panel entrypoint organizes sections, stale notice, and safe filename handl
   assert.match(panelSrc, /minWidth=\{240\}/);
   assert.match(panelSrc, /<Row justify="between" align="center" gap="sm" wrap>/);
   assert.doesNotMatch(panelSrc, /<Text muted size="sm" truncate>/);
+  assert.doesNotMatch(panelSrc, /Switch|Select|Tabs/);
+
+  // StaleNotice must render after the RelativeTime footer to avoid Active <-> Inactive DOM shift.
+  const relTimeIdx = panelSrc.indexOf('<RelativeTime');
+  const staleUsageIdx = panelSrc.indexOf('<StaleNotice snapshot={snapshot} />');
+  assert.ok(relTimeIdx !== -1 && staleUsageIdx > relTimeIdx);
+
   for (const sectionTitle of ['Universal', 'Prose & Reading', 'Code Breakdown', 'Config Structure']) {
     assert.ok(panelSrc.includes(sectionTitle), `panel missing section: ${sectionTitle}`);
   }
@@ -109,14 +143,29 @@ test('panel entrypoint organizes sections, stale notice, and safe filename handl
     'Chars (no spaces)',
     'Est. Tokens',
     'File Size',
+    'Longest Line',
+    'Avg. Line Length',
+    'Line Endings',
+    'Indentation',
     'Words',
     'Paragraphs',
     'Reading Time',
+    'Sentences',
+    'Avg. Words / Sent.',
+    'Speaking Time',
+    'Tasks',
+    'Links',
+    'Images',
     'Code Lines',
     'Comment Lines',
     'Blank Lines',
     'Functions / Classes',
-    'Keys'
+    'Comment Ratio',
+    'TODO / FIXME',
+    'Imports',
+    'Keys',
+    'Top-level Keys',
+    'Max Depth'
   ]) {
     assert.ok(panelSrc.includes(label), `panel missing metric label: ${label}`);
   }

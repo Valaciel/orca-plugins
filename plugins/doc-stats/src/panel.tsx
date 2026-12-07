@@ -11,10 +11,20 @@ import {
   RelativeTime,
   Row,
   Separator,
+  set,
+  settings,
   Stack,
   Text,
-  ui
+  ui,
+  type PanelContext
 } from 'orca';
+import {
+  DEFAULT_SETTINGS,
+  DEFAULT_SPEAKING_SPEED_WPM,
+  estimateMinutes,
+  estimateTokens,
+  normalizeSettings
+} from './settings.js';
 
 type DocumentStats = {
   lines: number;
@@ -22,20 +32,35 @@ type DocumentStats = {
   charactersNoSpaces: number;
   estimatedTokens: number;
   bytes: number;
+  maxLineLength?: number;
+  avgLineLength?: number;
+  lineEnding?: string;
+  indentStyle?: string;
   prose: {
     words: number;
     paragraphs: number;
     readingTimeMinutes: number;
+    speakingTimeMinutes?: number;
+    sentences?: number;
+    avgWordsPerSentence?: number;
     headings?: number;
     codeBlocks?: number;
+    tasksDone?: number;
+    tasksTotal?: number;
+    links?: number;
+    images?: number;
   } | null;
   code: {
     codeLines: number;
     commentLines: number;
     blankLines: number;
+    commentRatioPct?: number;
     definitions: number;
+    imports?: number;
+    todoCount?: number;
     keys: number;
     topLevelKeys: number | null;
+    maxDepth?: number | null;
   } | null;
 };
 
@@ -52,7 +77,38 @@ type StoredStatsSnapshot = {
   updatedAt?: number;
 };
 
+type MetricItem = {
+  key: string;
+  label: string;
+  value: string;
+};
+
 const docStats = atom<StoredStatsSnapshot | null>('docStats', null, { persist: 'storage' });
+const pluginSettings = atom('pluginSettings', DEFAULT_SETTINGS);
+
+async function syncPluginSettings(): Promise<void> {
+  if (!settings?.get) {
+    return;
+  }
+  try {
+    const raw = await settings.get();
+    set(pluginSettings, normalizeSettings(raw));
+  } catch {
+    // Keep existing settings state if host settings API is unavailable.
+  }
+}
+
+export function setup(ctx: PanelContext): void {
+  void syncPluginSettings();
+  if (settings?.onDidChange) {
+    const sub = settings.onDidChange(() => {
+      void syncPluginSettings();
+    });
+    if (sub && ctx?.subscriptions) {
+      ctx.subscriptions.push(sub);
+    }
+  }
+}
 
 function compactFileName(name: string, maxLength = 42): string {
   const safeName = typeof name === 'string' && name.length > 0 ? name : 'Untitled';
@@ -92,14 +148,16 @@ function formatBytes(bytes: number | undefined): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-function formatReadingTime(words: number | undefined, minutes: number | undefined): string {
+function formatReadingTime(words: number | undefined, wpm: number): string {
   const safeWords = typeof words === 'number' && Number.isFinite(words) && words > 0 ? words : 0;
-  const safeMinutes =
-    typeof minutes === 'number' && Number.isFinite(minutes) && minutes > 0 ? minutes : 0;
   if (safeWords <= 0) return '0 min';
-  if (safeWords < 200) return '< 1 min';
-  const resolvedMinutes = safeMinutes > 0 ? safeMinutes : Math.max(1, Math.ceil(safeWords / 200));
+  if (safeWords < wpm) return '< 1 min';
+  const resolvedMinutes = estimateMinutes(safeWords, wpm);
   return `~${resolvedMinutes.toLocaleString('en-US')} min`;
+}
+
+function formatTextLabel(value: string | undefined, fallback = 'None'): string {
+  return typeof value === 'string' && value.length > 0 ? value : fallback;
 }
 
 function MetricRow({ label, value }: { label: string; value: string }) {
@@ -112,6 +170,23 @@ function MetricRow({ label, value }: { label: string; value: string }) {
         {value}
       </Text>
     </Row>
+  );
+}
+
+function renderSectionRows(primaryItems: MetricItem[], secondaryItems: MetricItem[]) {
+  if (primaryItems.length === 0 && secondaryItems.length === 0) {
+    return null;
+  }
+  return (
+    <Stack gap="xs">
+      {primaryItems.map((item) => (
+        <MetricRow key={item.key} label={item.label} value={item.value} />
+      ))}
+      {primaryItems.length > 0 && secondaryItems.length > 0 ? <Separator /> : null}
+      {secondaryItems.map((item) => (
+        <MetricRow key={item.key} label={item.label} value={item.value} />
+      ))}
+    </Stack>
   );
 }
 
@@ -185,7 +260,7 @@ function StaleNotice({ snapshot }: { snapshot: StoredStatsSnapshot }) {
   if (snapshot.staleReason === 'unsupported-file' && otherName) {
     body = `Showing last saved stats for ${trackedName}. Most recently saved file (${otherName}) is not a tracked text or code type.`;
   } else if (snapshot.staleReason === 'workspace') {
-    body = `Workspace changed. Showing last saved stats for ${trackedName} until a file is saved here.`;
+    body = `Showing last saved stats for ${trackedName} in this workspace. Save a file to refresh.`;
   } else if (snapshot.staleReason === 'session-start') {
     body = `Showing stats from your previous session for ${trackedName}. Save a file to refresh.`;
   }
@@ -209,6 +284,7 @@ function StaleNotice({ snapshot }: { snapshot: StoredStatsSnapshot }) {
 
 export default function DocumentStatsPanel() {
   const snapshot = read(docStats);
+  const activeSettings = normalizeSettings(read(pluginSettings));
 
   if (
     !snapshot ||
@@ -263,81 +339,313 @@ export default function DocumentStatsPanel() {
         ? 'Text'
         : 'Code';
 
+  const computedTokens = estimateTokens(stats.charactersWithSpaces, activeSettings.charsPerToken);
   const primaryLabel = isProse ? 'Words' : 'Lines';
   const primaryValue = isProse ? formatNum(proseStats?.words) : formatNum(stats.lines);
-  const tokenValue = `~${formatNum(stats.estimatedTokens)}`;
+  const tokenValue = `~${formatNum(computedTokens)}`;
 
-  const universalCard = (
+  const universalDefaults: MetricItem[] = [];
+  if (activeSettings.showLines) {
+    universalDefaults.push({ key: 'lines', label: 'Lines', value: formatNum(stats.lines) });
+  }
+  if (activeSettings.showCharsWithSpaces) {
+    universalDefaults.push({
+      key: 'charsWithSpaces',
+      label: 'Chars (spaces)',
+      value: formatNum(stats.charactersWithSpaces)
+    });
+  }
+  if (activeSettings.showCharsNoSpaces) {
+    universalDefaults.push({
+      key: 'charsNoSpaces',
+      label: 'Chars (no spaces)',
+      value: formatNum(stats.charactersNoSpaces)
+    });
+  }
+  if (activeSettings.showEstimatedTokens) {
+    universalDefaults.push({ key: 'estimatedTokens', label: 'Est. Tokens', value: tokenValue });
+  }
+  if (activeSettings.showFileSize) {
+    universalDefaults.push({
+      key: 'fileSize',
+      label: 'File Size',
+      value: formatBytes(stats.bytes)
+    });
+  }
+
+  const universalOptIns: MetricItem[] = [];
+  if (activeSettings.showMaxLineLength) {
+    universalOptIns.push({
+      key: 'maxLineLength',
+      label: 'Longest Line',
+      value: `${formatNum(stats.maxLineLength)} chars`
+    });
+  }
+  if (activeSettings.showAvgLineLength) {
+    universalOptIns.push({
+      key: 'avgLineLength',
+      label: 'Avg. Line Length',
+      value: `${formatNum(stats.avgLineLength)} chars`
+    });
+  }
+  if (activeSettings.showLineEnding) {
+    universalOptIns.push({
+      key: 'lineEnding',
+      label: 'Line Endings',
+      value: formatTextLabel(stats.lineEnding)
+    });
+  }
+  if (activeSettings.showIndentStyle) {
+    universalOptIns.push({
+      key: 'indentStyle',
+      label: 'Indentation',
+      value: formatTextLabel(stats.indentStyle)
+    });
+  }
+
+  const universalRows = renderSectionRows(universalDefaults, universalOptIns);
+  const universalCard = universalRows ? (
     <StatCard title="Universal" description="Full raw file measurements">
-      <Stack gap="xs">
-        <MetricRow label="Lines" value={formatNum(stats.lines)} />
-        <MetricRow
-          label="Chars (spaces)"
-          value={formatNum(stats.charactersWithSpaces)}
-        />
-        <MetricRow
-          label="Chars (no spaces)"
-          value={formatNum(stats.charactersNoSpaces)}
-        />
-        <MetricRow label="Est. Tokens" value={tokenValue} />
-        <MetricRow label="File Size" value={formatBytes(stats.bytes)} />
-      </Stack>
+      {universalRows}
     </StatCard>
-  );
+  ) : null;
 
   let breakdownCard: ReturnType<typeof StatCard> | null = null;
   if (isProse && proseStats) {
-    breakdownCard = (
-      <StatCard title="Prose & Reading" description="Word count, paragraphs, and reading time">
-        <Stack gap="xs">
-          <MetricRow label="Words" value={formatNum(proseStats.words)} />
-          <MetricRow label="Paragraphs" value={formatNum(proseStats.paragraphs)} />
-          <MetricRow
-            label="Reading Time"
-            value={formatReadingTime(proseStats.words, proseStats.readingTimeMinutes)}
-          />
-          {snapshot.subtype === 'markdown' ? (
-            <>
+    const proseCore: MetricItem[] = [];
+    if (activeSettings.showWords) {
+      proseCore.push({ key: 'words', label: 'Words', value: formatNum(proseStats.words) });
+    }
+    if (activeSettings.showParagraphs) {
+      proseCore.push({
+        key: 'paragraphs',
+        label: 'Paragraphs',
+        value: formatNum(proseStats.paragraphs)
+      });
+    }
+    if (activeSettings.showReadingTime) {
+      proseCore.push({
+        key: 'readingTime',
+        label: 'Reading Time',
+        value: formatReadingTime(proseStats.words, activeSettings.readingSpeedWpm)
+      });
+    }
+
+    const mdCore: MetricItem[] = [];
+    if (snapshot.subtype === 'markdown') {
+      if (activeSettings.showMdHeadings) {
+        mdCore.push({
+          key: 'headings',
+          label: 'Headings',
+          value: formatNum(proseStats.headings)
+        });
+      }
+      if (activeSettings.showMdCodeBlocks) {
+        mdCore.push({
+          key: 'codeBlocks',
+          label: 'Code Blocks',
+          value: formatNum(proseStats.codeBlocks)
+        });
+      }
+    }
+
+    const proseOptIns: MetricItem[] = [];
+    if (activeSettings.showSentences) {
+      proseOptIns.push({
+        key: 'sentences',
+        label: 'Sentences',
+        value: formatNum(proseStats.sentences)
+      });
+    }
+    if (activeSettings.showAvgWordsPerSentence) {
+      const avgWps =
+        typeof proseStats.avgWordsPerSentence === 'number' &&
+        Number.isFinite(proseStats.avgWordsPerSentence) &&
+        proseStats.avgWordsPerSentence > 0
+          ? proseStats.avgWordsPerSentence.toFixed(1)
+          : '0.0';
+      proseOptIns.push({
+        key: 'avgWordsPerSentence',
+        label: 'Avg. Words / Sent.',
+        value: avgWps
+      });
+    }
+    if (activeSettings.showSpeakingTime) {
+      proseOptIns.push({
+        key: 'speakingTime',
+        label: 'Speaking Time',
+        value: formatReadingTime(proseStats.words, DEFAULT_SPEAKING_SPEED_WPM)
+      });
+    }
+    if (snapshot.subtype === 'markdown') {
+      if (activeSettings.showMdTasks) {
+        proseOptIns.push({
+          key: 'tasks',
+          label: 'Tasks',
+          value: `${formatNum(proseStats.tasksDone)} / ${formatNum(proseStats.tasksTotal)}`
+        });
+      }
+      if (activeSettings.showMdLinks) {
+        proseOptIns.push({
+          key: 'links',
+          label: 'Links',
+          value: formatNum(proseStats.links)
+        });
+      }
+      if (activeSettings.showMdImages) {
+        proseOptIns.push({
+          key: 'images',
+          label: 'Images',
+          value: formatNum(proseStats.images)
+        });
+      }
+    }
+
+    if (proseCore.length > 0 || mdCore.length > 0 || proseOptIns.length > 0) {
+      breakdownCard = (
+        <StatCard title="Prose & Reading" description="Word count, paragraphs, and reading time">
+          <Stack gap="xs">
+            {proseCore.map((item) => (
+              <MetricRow key={item.key} label={item.label} value={item.value} />
+            ))}
+            {proseCore.length > 0 && mdCore.length > 0 ? <Separator /> : null}
+            {mdCore.map((item) => (
+              <MetricRow key={item.key} label={item.label} value={item.value} />
+            ))}
+            {(proseCore.length > 0 || mdCore.length > 0) && proseOptIns.length > 0 ? (
               <Separator />
-              <MetricRow label="Headings" value={formatNum(proseStats.headings)} />
-              <MetricRow label="Code Blocks" value={formatNum(proseStats.codeBlocks)} />
-            </>
-          ) : null}
-        </Stack>
-      </StatCard>
-    );
+            ) : null}
+            {proseOptIns.map((item) => (
+              <MetricRow key={item.key} label={item.label} value={item.value} />
+            ))}
+          </Stack>
+        </StatCard>
+      );
+    }
   } else if (isCodeOrConfig && codeStats) {
-    breakdownCard = (
-      <StatCard
-        title={snapshot.category === 'config' ? 'Config Structure' : 'Code Breakdown'}
-        description={
-          snapshot.category === 'config'
-            ? 'Lines and key counts'
-            : 'Line breakdown and symbol definitions'
-        }
-      >
-        <Stack gap="xs">
-          <MetricRow label="Code Lines" value={formatNum(codeStats.codeLines)} />
-          <MetricRow label="Comment Lines" value={formatNum(codeStats.commentLines)} />
-          <MetricRow label="Blank Lines" value={formatNum(codeStats.blankLines)} />
-          <Separator />
-          {snapshot.category === 'code' ? (
-            <MetricRow label="Functions / Classes" value={formatNum(codeStats.definitions)} />
-          ) : (
-            <>
-              <MetricRow label="Keys" value={formatNum(codeStats.keys)} />
-              {typeof codeStats.topLevelKeys === 'number' && Number.isFinite(codeStats.topLevelKeys) ? (
-                <MetricRow
-                  label="Top-level Keys"
-                  value={formatNum(codeStats.topLevelKeys)}
-                />
-              ) : null}
-            </>
-          )}
-        </Stack>
-      </StatCard>
-    );
+    const lineItems: MetricItem[] = [];
+    if (activeSettings.showCodeLines) {
+      lineItems.push({
+        key: 'codeLines',
+        label: 'Code Lines',
+        value: formatNum(codeStats.codeLines)
+      });
+    }
+    if (activeSettings.showCommentLines) {
+      lineItems.push({
+        key: 'commentLines',
+        label: 'Comment Lines',
+        value: formatNum(codeStats.commentLines)
+      });
+    }
+    if (activeSettings.showBlankLines) {
+      lineItems.push({
+        key: 'blankLines',
+        label: 'Blank Lines',
+        value: formatNum(codeStats.blankLines)
+      });
+    }
+
+    const coreExtraItems: MetricItem[] = [];
+    const optInItems: MetricItem[] = [];
+
+    if (snapshot.category === 'code') {
+      if (activeSettings.showDefinitions) {
+        coreExtraItems.push({
+          key: 'definitions',
+          label: 'Functions / Classes',
+          value: formatNum(codeStats.definitions)
+        });
+      }
+      if (activeSettings.showCommentRatio) {
+        const ratio =
+          typeof codeStats.commentRatioPct === 'number' &&
+          Number.isFinite(codeStats.commentRatioPct)
+            ? Math.max(0, Math.round(codeStats.commentRatioPct))
+            : 0;
+        optInItems.push({
+          key: 'commentRatio',
+          label: 'Comment Ratio',
+          value: `${ratio}%`
+        });
+      }
+      if (activeSettings.showTodoComments) {
+        optInItems.push({
+          key: 'todoCount',
+          label: 'TODO / FIXME',
+          value: formatNum(codeStats.todoCount)
+        });
+      }
+      if (activeSettings.showImports) {
+        optInItems.push({
+          key: 'imports',
+          label: 'Imports',
+          value: formatNum(codeStats.imports)
+        });
+      }
+    } else {
+      if (activeSettings.showConfigKeys) {
+        coreExtraItems.push({
+          key: 'keys',
+          label: 'Keys',
+          value: formatNum(codeStats.keys)
+        });
+      }
+      if (
+        activeSettings.showConfigTopLevelKeys &&
+        typeof codeStats.topLevelKeys === 'number' &&
+        Number.isFinite(codeStats.topLevelKeys)
+      ) {
+        coreExtraItems.push({
+          key: 'topLevelKeys',
+          label: 'Top-level Keys',
+          value: formatNum(codeStats.topLevelKeys)
+        });
+      }
+      if (
+        activeSettings.showConfigMaxDepth &&
+        typeof codeStats.maxDepth === 'number' &&
+        Number.isFinite(codeStats.maxDepth)
+      ) {
+        optInItems.push({
+          key: 'maxDepth',
+          label: 'Max Depth',
+          value: formatNum(codeStats.maxDepth)
+        });
+      }
+    }
+
+    if (lineItems.length > 0 || coreExtraItems.length > 0 || optInItems.length > 0) {
+      breakdownCard = (
+        <StatCard
+          title={snapshot.category === 'config' ? 'Config Structure' : 'Code Breakdown'}
+          description={
+            snapshot.category === 'config'
+              ? 'Lines and key counts'
+              : 'Line breakdown and symbol definitions'
+          }
+        >
+          <Stack gap="xs">
+            {lineItems.map((item) => (
+              <MetricRow key={item.key} label={item.label} value={item.value} />
+            ))}
+            {lineItems.length > 0 && coreExtraItems.length > 0 ? <Separator /> : null}
+            {coreExtraItems.map((item) => (
+              <MetricRow key={item.key} label={item.label} value={item.value} />
+            ))}
+            {(lineItems.length > 0 || coreExtraItems.length > 0) && optInItems.length > 0 ? (
+              <Separator />
+            ) : null}
+            {optInItems.map((item) => (
+              <MetricRow key={item.key} label={item.label} value={item.value} />
+            ))}
+          </Stack>
+        </StatCard>
+      );
+    }
   }
+
+  const hasDetailCards = Boolean(universalCard || breakdownCard);
 
   const panelContent = (
     <>
@@ -347,8 +655,6 @@ export default function DocumentStatsPanel() {
           {snapshot.isCurrentFile ? 'Active' : 'Inactive'}
         </Badge>
       </Row>
-
-      {!snapshot.isCurrentFile ? <StaleNotice snapshot={snapshot} /> : null}
 
       <Card>
         <Row justify="between" align="center" gap="xs" wrap>
@@ -371,22 +677,24 @@ export default function DocumentStatsPanel() {
         </Row>
       )}
 
-      {ui.has('Box') ? (
-        <Box direction="row" align="stretch" wrap={true} gap="sm">
-          {universalCard}
-          {breakdownCard}
-        </Box>
-      ) : ui.has('Grid') ? (
-        <Grid columns={breakdownCard ? 2 : 1} gap="sm">
-          {universalCard}
-          {breakdownCard}
-        </Grid>
-      ) : (
-        <Stack gap="md">
-          {universalCard}
-          {breakdownCard}
-        </Stack>
-      )}
+      {hasDetailCards ? (
+        ui.has('Box') ? (
+          <Box direction="row" align="stretch" wrap={true} gap="sm">
+            {universalCard}
+            {breakdownCard}
+          </Box>
+        ) : ui.has('Grid') ? (
+          <Grid columns={universalCard && breakdownCard ? 2 : 1} gap="sm">
+            {universalCard}
+            {breakdownCard}
+          </Grid>
+        ) : (
+          <Stack gap="md">
+            {universalCard}
+            {breakdownCard}
+          </Stack>
+        )
+      ) : null}
 
       {typeof snapshot.updatedAt === 'number' &&
       Number.isFinite(snapshot.updatedAt) &&
@@ -395,6 +703,8 @@ export default function DocumentStatsPanel() {
           Last updated <RelativeTime at={snapshot.updatedAt} format="short" />
         </Text>
       ) : null}
+
+      {!snapshot.isCurrentFile ? <StaleNotice snapshot={snapshot} /> : null}
     </>
   );
 

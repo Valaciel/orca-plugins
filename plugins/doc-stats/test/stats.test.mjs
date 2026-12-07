@@ -43,12 +43,23 @@ test('computeDocumentStats handles empty and whitespace-only inputs', () => {
     charactersNoSpaces: 0,
     estimatedTokens: 0,
     bytes: 0,
+    maxLineLength: 0,
+    avgLineLength: 0,
+    lineEnding: 'None',
+    indentStyle: 'None',
     prose: {
       words: 0,
       paragraphs: 0,
       readingTimeMinutes: 0,
+      speakingTimeMinutes: 0,
+      sentences: 0,
+      avgWordsPerSentence: 0,
       headings: 0,
-      codeBlocks: 0
+      codeBlocks: 0,
+      tasksDone: 0,
+      tasksTotal: 0,
+      links: 0,
+      images: 0
     },
     code: null
   });
@@ -275,9 +286,13 @@ test('Issue #20: computeDocumentStats guards malformed classification and matche
     codeLines: 2,
     commentLines: 0,
     blankLines: 1,
+    commentRatioPct: 0,
     definitions: 0,
+    imports: 0,
+    todoCount: 0,
     keys: 0,
-    topLevelKeys: null
+    topLevelKeys: null,
+    maxDepth: null
   });
 
   const utf8Sample = 'ascii \u00e9 \u20ac \u{1D400} \uD800 lone';
@@ -569,4 +584,122 @@ test('Issue #17: classifyFile supports unambiguous languageId fallback for exten
   // 4. Existing extension maps take precedence over languageId
   assert.equal(classifyFile('/repo/notes.txt', 'markdown').subtype, 'text');
   assert.equal(classifyFile('/repo/icon.svg', undefined).label, 'SVG');
+});
+
+test('computes opt-in universal, prose/markdown, code, and config metrics in O(1) space without split()', () => {
+  const md = [
+    '# Title',
+    '',
+    'First sentence here. Second one! Is v1.2.8 ready?',
+    '',
+    '- [x] Done task',
+    '- [ ] Open task',
+    'See [Orca](https://orca.dev) and ![logo](cover.png) and `[ignored](x)`.',
+    '',
+    '```ts',
+    'const ignored = "Fake sentence. ![no](img.png)";',
+    '```'
+  ].join('\n');
+
+  const mdStats = computeDocumentStats(md, classifyFile('README.md', 'markdown'));
+  assert.equal(mdStats.lineEnding, 'LF');
+  assert.equal(mdStats.indentStyle, 'None');
+  assert.equal(mdStats.maxLineLength, 71);
+  assert.ok(mdStats.avgLineLength > 0);
+  assert.equal(mdStats.prose?.sentences, 4);
+  assert.ok((mdStats.prose?.avgWordsPerSentence ?? 0) > 0);
+  assert.equal(mdStats.prose?.speakingTimeMinutes, 1);
+  assert.equal(mdStats.prose?.tasksDone, 1);
+  assert.equal(mdStats.prose?.tasksTotal, 2);
+  assert.equal(mdStats.prose?.links, 1);
+  assert.equal(mdStats.prose?.images, 1);
+
+  const crlfTxt = 'Line one. Line two.\r\n\tIndented line.\r\n';
+  const txtStats = computeDocumentStats(crlfTxt, classifyFile('notes.txt', 'plaintext'));
+  assert.equal(txtStats.lineEnding, 'CRLF');
+  assert.equal(txtStats.indentStyle, 'Tabs');
+  assert.equal(txtStats.prose?.sentences, 3);
+
+  const mixedTxt = 'a\nb\r\nc';
+  assert.equal(computeDocumentStats(mixedTxt, classifyFile('m.txt')).lineEnding, 'Mixed');
+
+  const code = [
+    "import { read } from 'orca';",
+    "import type { PanelContext } from 'orca';",
+    '// TODO: clean up helper',
+    '/* FIXME: check edge case',
+    '   HACK: temporary guard */',
+    'export function run() {',
+    '  const todoItem = 1;',
+    '  return todoItem;',
+    '}'
+  ].join('\n');
+  const codeStats = computeDocumentStats(code, classifyFile('app.ts', 'typescript'));
+  assert.equal(codeStats.indentStyle, 'Spaces (2)');
+  assert.equal(codeStats.code?.imports, 2);
+  assert.equal(codeStats.code?.todoCount, 3);
+  assert.equal(codeStats.code?.commentLines, 3);
+  assert.equal(codeStats.code?.codeLines, 6);
+  assert.equal(codeStats.code?.commentRatioPct, 33);
+
+  const json = JSON.stringify({ a: { b: [{ c: 1 }] } }, null, 4);
+  const jsonStats = computeDocumentStats(json, classifyFile('cfg.json', 'json'));
+  assert.equal(jsonStats.indentStyle, 'Spaces (4)');
+  assert.equal(jsonStats.code?.maxDepth, 4);
+});
+
+test('formatStatusText and formatStatsTooltip honor single-metric per-category settings', () => {
+  const mdStats = computeDocumentStats(
+    '# Heading\n\nOne two three four five six. Seven eight.',
+    classifyFile('doc.md', 'markdown')
+  );
+  assert.equal(
+    formatStatusText(mdStats, 'prose', { statusBarProseMetric: 'sentences' }),
+    '2 sentences'
+  );
+  assert.equal(
+    formatStatusText(mdStats, 'prose', { statusBarProseMetric: 'lines' }),
+    '3 lines'
+  );
+  assert.equal(
+    formatStatusText(mdStats, 'prose', {
+      statusBarProseMetric: 'estimatedTokens',
+      charsPerToken: 2
+    }),
+    '~26 tokens'
+  );
+  assert.equal(
+    formatStatusText(mdStats, 'prose', { statusBarProseMetric: 'readingTime' }),
+    '< 1 min read'
+  );
+
+  const tsStats = computeDocumentStats(
+    '// comment\nexport function a() {}\nexport function b() {}',
+    classifyFile('index.ts', 'typescript')
+  );
+  assert.equal(
+    formatStatusText(tsStats, 'code', { statusBarCodeMetric: 'codeLines' }),
+    '2 code lines'
+  );
+  assert.equal(
+    formatStatusText(tsStats, 'code', { statusBarCodeMetric: 'definitionsOrKeys' }),
+    '2 defs'
+  );
+  assert.equal(
+    formatStatusText(tsStats, 'code', { statusBarCodeMetric: 'commentLines' }),
+    '1 comment'
+  );
+
+  const cfgStats = computeDocumentStats('{"a":1,"b":2}', classifyFile('a.json', 'json'));
+  assert.equal(
+    formatStatusText(cfgStats, 'config', { statusBarCodeMetric: 'definitionsOrKeys' }),
+    '2 keys'
+  );
+  assert.equal(
+    formatStatsTooltip(cfgStats, 'config', 'JSON', {
+      statusBarCodeMetric: 'definitionsOrKeys',
+      charsPerToken: 2
+    }),
+    'JSON: 2 keys (~7 tokens) - Click to toggle Document & Code Stats sidebar'
+  );
 });

@@ -2,7 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createStatusBarScheduler } from '../src/scheduler.mjs';
-import activate, { deactivate, STATS_STORAGE_KEY } from '../src/main.mjs';
+import activate, {
+  deactivate,
+  STATS_STORAGE_KEY,
+  WORKSPACE_STATS_STORAGE_KEY
+} from '../src/main.mjs';
 
 test('coalesces rapid updates within debounce window without stuttering', async () => {
   const sent = [];
@@ -262,7 +266,7 @@ test('activate preserves storage on startup, handles prose + code saves, and pre
   assert.equal(afterUnsupported?.fileName, 'worker.py');
   assert.equal(afterUnsupported?.lastSavedFileName, 'banner.png');
 
-  // Switching workspace hides status bar and updates staleReason while keeping stats intact.
+  // Switching to an unsaved workspace hides status bar and resets panel to Idle instead of leaking ws-1 stats.
   const wsHandler = eventHandlers.get('workspace.changed');
   wsHandler({
     context: {
@@ -274,7 +278,7 @@ test('activate preserves storage on startup, handles prose + code saves, and pre
   });
   await delay(20);
   assert.equal(calls[calls.length - 1].params.visible, false);
-  assert.equal(storageValues.get(STATS_STORAGE_KEY)?.hasData, true);
+  assert.equal(storageValues.get(STATS_STORAGE_KEY)?.hasData, false);
   assert.equal(storageValues.get(STATS_STORAGE_KEY)?.isCurrentFile, false);
   assert.equal(storageValues.get(STATS_STORAGE_KEY)?.staleReason, 'workspace');
 
@@ -304,6 +308,37 @@ test('activate preserves storage on startup, handles prose + code saves, and pre
   assert.equal(storageValues.get(STATS_STORAGE_KEY)?.staleReason, 'unsupported-file');
   assert.equal(storageValues.get(STATS_STORAGE_KEY)?.fileName, 'README');
   assert.equal(storageValues.get(STATS_STORAGE_KEY)?.lastSavedFileName, 'logo.png');
+
+  // Switching back to ws-1 restores ws-1's own last-saved snapshot (Inactive) without leaking ws-2.
+  wsHandler({
+    context: {
+      workspaceId: 'ws-1',
+      branch: 'main',
+      displayName: 'Repo',
+      terminals: []
+    }
+  });
+  await delay(20);
+  assert.equal(calls[calls.length - 1].params.visible, false);
+  assert.equal(storageValues.get(STATS_STORAGE_KEY)?.hasData, true);
+  assert.equal(storageValues.get(STATS_STORAGE_KEY)?.isCurrentFile, false);
+  assert.equal(storageValues.get(STATS_STORAGE_KEY)?.staleReason, 'workspace');
+  assert.equal(storageValues.get(STATS_STORAGE_KEY)?.fileName, 'worker.py');
+
+  // Switching back to ws-2 restores ws-2's README snapshot.
+  wsHandler({
+    context: {
+      workspaceId: 'ws-2',
+      branch: 'feature',
+      displayName: 'Other',
+      terminals: []
+    }
+  });
+  await delay(20);
+  assert.equal(storageValues.get(STATS_STORAGE_KEY)?.hasData, true);
+  assert.equal(storageValues.get(STATS_STORAGE_KEY)?.fileName, 'README');
+  assert.ok(storageValues.get(WORKSPACE_STATS_STORAGE_KEY)?.['ws-1']);
+  assert.ok(storageValues.get(WORKSPACE_STATS_STORAGE_KEY)?.['ws-2']);
 
   await deactivate();
   assert.equal(eventHandlers.size, 0);
@@ -694,5 +729,367 @@ test('Issue #20: createStatusBarScheduler and methods guard null, undefined, arr
     assert.equal(lastSnapshot.lastSavedFileName, null);
   } finally {
     scheduler.dispose();
+  }
+});
+
+test('scheduler honors statusBarEnabled=false and refreshFromSettings() without touching storage updatedAt', async () => {
+  let settings = { statusBarEnabled: false, statusBarProseMetric: 'words', charsPerToken: 4 };
+  const sent = [];
+  const scheduler = createStatusBarScheduler({
+    debounceMs: 0,
+    maxWaitMs: 0,
+    getSettings: () => settings,
+    sendUpdate: async (payload, snapshot) => {
+      sent.push({ payload, snapshot });
+    }
+  });
+  try {
+    scheduler.scheduleUpdate({
+      path: 'draft.md',
+      languageId: 'markdown',
+      text: 'One two. Three four.'
+    });
+    await flushTurn();
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].payload.visible, false);
+    assert.equal(sent[0].snapshot?.stats?.prose?.words, 4);
+
+    settings = { statusBarEnabled: true, statusBarProseMetric: 'sentences', charsPerToken: 4 };
+    scheduler.refreshFromSettings();
+    await flushTurn();
+    assert.equal(sent.length, 2);
+    assert.equal(sent[1].payload.visible, true);
+    assert.equal(sent[1].payload.text, '2 sentences');
+    assert.equal(sent[1].snapshot, null);
+  } finally {
+    scheduler.dispose();
+  }
+});
+
+test('activate reacts to settings.onDidChange and reset-settings command', async () => {
+  const statusCalls = [];
+  let currentSettings = { statusBarProseMetric: 'sentences', statusBarEnabled: true };
+  let settingsListener = null;
+  let resetHandler = null;
+  let saveHook = null;
+
+  const mockOrca = {
+    host: {
+      has: (method) => method === 'statusBar.update',
+      call: async (method, params) => {
+        if (method === 'statusBar.update') {
+          statusCalls.push(params);
+        }
+        return { ok: true };
+      }
+    },
+    storage: {
+      get: async () => null,
+      set: async () => ({ ok: true })
+    },
+    settings: {
+      get: async () => ({ ...currentSettings }),
+      set: async (key, val) => {
+        currentSettings[key] = val;
+        return { ok: true };
+      },
+      onDidChange: (cb) => {
+        settingsListener = cb;
+        return { dispose() {} };
+      }
+    },
+    commands: {
+      register: (id, handler) => {
+        if (id === 'reset-settings') {
+          resetHandler = handler;
+        }
+        return { dispose() {} };
+      }
+    },
+    events: {
+      on: () => ({ dispose() {} })
+    },
+    hooks: {
+      on: (event, cb) => {
+        if (event === 'editor.save.before') {
+          saveHook = cb;
+        }
+        return { dispose() {} };
+      }
+    },
+    log: () => {}
+  };
+
+  try {
+    await activate(mockOrca);
+    saveHook({
+      workspaceId: 'ws-1',
+      path: '/repo/doc.md',
+      languageId: 'markdown',
+      text: 'Hello world. Second sentence.'
+    });
+    await delay(350);
+    assert.equal(statusCalls[statusCalls.length - 1].text, '2 sentences');
+
+    currentSettings.statusBarProseMetric = 'words';
+    await settingsListener({ key: 'statusBarProseMetric' });
+    await delay(30);
+    assert.equal(statusCalls[statusCalls.length - 1].text, '4 words');
+
+    currentSettings.statusBarProseMetric = 'lines';
+    await settingsListener({ key: 'statusBarProseMetric' });
+    await delay(30);
+    assert.equal(statusCalls[statusCalls.length - 1].text, '1 line');
+
+    await resetHandler();
+    await delay(30);
+    assert.equal(currentSettings.statusBarProseMetric, 'words');
+    assert.equal(statusCalls[statusCalls.length - 1].text, '4 words');
+  } finally {
+    await deactivate();
+  }
+});
+
+test('createTrackedFileWatcher enforces post-save suppression, hash dedup, size cap, rename re-attach, and remote skip', async () => {
+  const { createTrackedFileWatcher } = await import('../src/watcher.mjs');
+  let nowMs = 1000;
+  let watchCallback = null;
+  let watchCalls = 0;
+  let closeCalls = 0;
+  let diskContent = 'initial text';
+  let diskSize = 12;
+  const changes = [];
+
+  const mockFs = {
+    watch: (_path, _opts, cb) => {
+      watchCalls++;
+      watchCallback = cb;
+      return {
+        on: () => {},
+        close: () => {
+          closeCalls++;
+        }
+      };
+    },
+    stat: async () => ({ isFile: () => true, size: diskSize }),
+    readFile: async () => diskContent
+  };
+
+  const watcher = createTrackedFileWatcher({
+    enabled: true,
+    debounceMs: 20,
+    postSaveSuppressMs: 750,
+    maxBytes: 100,
+    now: () => nowMs,
+    isWorkspaceLocal: async (wsId) => wsId !== 'remote-ssh',
+    onDiskChange: (doc) => changes.push(doc),
+    fsApi: mockFs
+  });
+
+  try {
+    // 1. Remote workspace is skipped.
+    watcher.onBeforeSave({
+      workspaceId: 'remote-ssh',
+      path: '/remote/file.md',
+      languageId: 'markdown',
+      text: 'initial text'
+    });
+    await flushTurn();
+    assert.equal(watchCalls, 0);
+    assert.equal(watcher.getState().isWatching, false);
+
+    // 2. Local workspace attaches watcher.
+    watcher.onBeforeSave({
+      workspaceId: 'local-1',
+      path: '/local/file.md',
+      languageId: 'markdown',
+      text: 'initial text'
+    });
+    await flushTurn();
+    assert.equal(watchCalls, 1);
+    assert.equal(watcher.getState().isWatching, true);
+
+    // 3. Events within 750ms post-save suppression window are ignored.
+    diskContent = 'should be suppressed';
+    watchCallback('change');
+    await delay(40);
+    assert.equal(changes.length, 0);
+
+    // 4. Past suppression, identical content hash is deduplicated.
+    nowMs += 800;
+    diskContent = 'initial text';
+    watchCallback('change');
+    await delay(40);
+    assert.equal(changes.length, 0);
+
+    // 5. Files exceeding maxBytes are skipped.
+    diskSize = 200;
+    diskContent = 'changed content';
+    watchCallback('change');
+    await delay(40);
+    assert.equal(changes.length, 0);
+
+    // 6. Rename event with valid size triggers re-attach and delivers update.
+    diskSize = 15;
+    watchCallback('rename');
+    await delay(40);
+    assert.equal(watchCalls, 2);
+    assert.equal(changes.length, 1);
+    assert.equal(changes[0].text, 'changed content');
+
+    // 7. Toggling enabled=false closes watcher cleanly.
+    watcher.setEnabled(false);
+    assert.equal(watcher.getState().isWatching, false);
+    assert.ok(closeCalls >= 2);
+  } finally {
+    watcher.dispose();
+  }
+});
+
+test('createTrackedFileWatcher skips WSL/UNC paths and suppresses EISDIR/ENOTSUP errors cleanly', async () => {
+  const { createTrackedFileWatcher } = await import('../src/watcher.mjs');
+  let watchCalls = 0;
+  const errors = [];
+
+  const wslAndUncPaths = [
+    '\\\\wsl.localhost\\Ubuntu-24.04\\home\\val\\implementation_plan.md',
+    '\\\\wsl$\\Ubuntu-24.04\\home\\val\\notes.md',
+    '//wsl.localhost/Ubuntu-24.04/home/val/notes.md',
+    '\\\\fileserver\\share\\doc.md',
+    'ssh://host/repo/file.md'
+  ];
+
+  const watcher = createTrackedFileWatcher({
+    enabled: true,
+    onDiskChange: () => {},
+    onError: (err) => errors.push(err),
+    fsApi: {
+      watch: () => {
+        watchCalls++;
+        const err = new Error('EISDIR: illegal operation on a directory, watch');
+        err.code = 'EISDIR';
+        throw err;
+      },
+      stat: async () => ({ isFile: () => true, size: 10 }),
+      readFile: async () => 'hello'
+    }
+  });
+
+  try {
+    for (const p of wslAndUncPaths) {
+      watcher.onBeforeSave({
+        workspaceId: 'local-1',
+        path: p,
+        languageId: 'markdown',
+        text: 'hello'
+      });
+      await flushTurn();
+      assert.equal(watchCalls, 0, `expected UNC/WSL/URI path to be skipped: ${p}`);
+      assert.equal(watcher.getState().isWatching, false);
+    }
+
+    // Even on a local path, EISDIR/ENOTSUP from fs.watch is suppressed cleanly without onError noise.
+    watcher.onBeforeSave({
+      workspaceId: 'local-1',
+      path: 'C:\\repo\\notes.md',
+      languageId: 'markdown',
+      text: 'hello'
+    });
+    await flushTurn();
+    assert.equal(watchCalls, 1);
+    assert.equal(watcher.getState().isWatching, false);
+    assert.deepEqual(errors, []);
+  } finally {
+    watcher.dispose();
+  }
+});
+
+test('activate uses workspace.readContext on startup to show Idle for a fresh project while preserving others', async () => {
+  const storageValues = new Map([
+    [
+      WORKSPACE_STATS_STORAGE_KEY,
+      {
+        'ws-alpha': {
+          hasData: true,
+          isCurrentFile: true,
+          staleReason: null,
+          workspaceKey: 'ws-alpha',
+          lastSavedFileName: 'alpha.md',
+          fileName: 'alpha.md',
+          category: 'prose',
+          subtype: 'markdown',
+          languageLabel: 'Markdown',
+          stats: {
+            lines: 2,
+            charactersWithSpaces: 12,
+            charactersNoSpaces: 10,
+            estimatedTokens: 3,
+            bytes: 12,
+            prose: { words: 2, paragraphs: 1, readingTimeMinutes: 1 },
+            code: null
+          },
+          updatedAt: 100
+        }
+      }
+    ],
+    [
+      STATS_STORAGE_KEY,
+      {
+        hasData: true,
+        isCurrentFile: true,
+        workspaceKey: 'ws-alpha',
+        fileName: 'alpha.md',
+        stats: { lines: 2 }
+      }
+    ]
+  ]);
+
+  let wsHandler = null;
+  const mockOrca = {
+    log: () => {},
+    host: {
+      has: (name) => name === 'statusBar.update' || name === 'workspace.readContext',
+      call: async (name) => {
+        if (name === 'workspace.readContext') {
+          return { workspaceId: 'ws-beta', branch: 'main', displayName: 'Beta', terminals: [] };
+        }
+        return { ok: true };
+      }
+    },
+    storage: {
+      get: async (key) => storageValues.get(key) ?? null,
+      set: async (key, value) => {
+        storageValues.set(key, value);
+      }
+    },
+    events: {
+      on: (event, cb) => {
+        if (event === 'workspace.changed') {
+          wsHandler = cb;
+        }
+        return { dispose() {} };
+      }
+    },
+    hooks: {
+      on: () => ({ dispose() {} })
+    }
+  };
+
+  try {
+    await activate(mockOrca);
+    // ws-beta has no saved snapshot yet, so startup resets active docStats to Idle.
+    assert.equal(storageValues.get(STATS_STORAGE_KEY)?.hasData, false);
+
+    // Switching back to ws-alpha restores alpha.md cleanly.
+    wsHandler({
+      context: { workspaceId: 'ws-alpha', branch: 'main', displayName: 'Alpha', terminals: [] }
+    });
+    await delay(20);
+    assert.equal(storageValues.get(STATS_STORAGE_KEY)?.hasData, true);
+    assert.equal(storageValues.get(STATS_STORAGE_KEY)?.fileName, 'alpha.md');
+    assert.equal(storageValues.get(STATS_STORAGE_KEY)?.isCurrentFile, false);
+    assert.equal(storageValues.get(STATS_STORAGE_KEY)?.staleReason, 'workspace');
+  } finally {
+    await deactivate();
   }
 });

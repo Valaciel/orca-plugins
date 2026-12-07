@@ -5,6 +5,7 @@ import {
   formatStatusText,
   getDisplayFileName
 } from './stats.mjs';
+import { DEFAULT_SETTINGS, normalizeSettings } from './settings.js';
 
 export const DEFAULT_ITEM_ID = 'doc-stats';
 export const DEFAULT_DEBOUNCE_MS = 300;
@@ -23,6 +24,7 @@ function isPlainObject(value) {
  *   itemId?: string,
  *   debounceMs?: number,
  *   maxWaitMs?: number,
+ *   getSettings?: () => Record<string, unknown>,
  *   sendUpdate: (
  *     payload: Record<string, unknown>,
  *     snapshot: Record<string, unknown> | null
@@ -44,6 +46,10 @@ export function createStatusBarScheduler(options = {}) {
     typeof safeOptions.maxWaitMs === 'number' && Number.isFinite(safeOptions.maxWaitMs)
       ? Math.max(0, Math.min(safeOptions.maxWaitMs, MAX_TIMEOUT_MS))
       : DEFAULT_MAX_WAIT_MS;
+  const getSettings =
+    typeof safeOptions.getSettings === 'function'
+      ? () => normalizeSettings(safeOptions.getSettings())
+      : () => DEFAULT_SETTINGS;
   const sendUpdate =
     typeof safeOptions.sendUpdate === 'function' ? safeOptions.sendUpdate : async () => {};
   const onError = typeof safeOptions.onError === 'function' ? safeOptions.onError : () => {};
@@ -78,6 +84,8 @@ export function createStatusBarScheduler(options = {}) {
       payload,
       snapshot: snapshot
         ? {
+            hasData: Boolean(snapshot.hasData),
+            workspaceKey: snapshot.workspaceKey ?? null,
             isCurrentFile: snapshot.isCurrentFile,
             staleReason: snapshot.staleReason ?? null,
             lastSavedFileName: snapshot.lastSavedFileName ?? null,
@@ -172,6 +180,23 @@ export function createStatusBarScheduler(options = {}) {
     };
   }
 
+  function buildStatusPayload(snapshot, settings) {
+    if (!settings.statusBarEnabled) {
+      return {
+        id: itemId,
+        visible: false
+      };
+    }
+    return {
+      id: itemId,
+      icon: snapshot.category === 'prose' ? 'file-text' : 'code',
+      text: formatStatusText(snapshot.stats, snapshot.category, settings),
+      tooltip: formatStatsTooltip(snapshot.stats, snapshot.category, snapshot.languageLabel, settings),
+      tone: 'neutral',
+      visible: true
+    };
+  }
+
   function flushPending(expectedJobId) {
     clearScheduledTimers();
     const doc = pendingDoc;
@@ -197,6 +222,7 @@ export function createStatusBarScheduler(options = {}) {
       hasData: true,
       isCurrentFile: true,
       staleReason: null,
+      workspaceKey: doc.workspaceKey ?? null,
       lastSavedFileName: fileName,
       fileName,
       category: classification.category,
@@ -207,15 +233,26 @@ export function createStatusBarScheduler(options = {}) {
     };
     lastValidSnapshot = snapshot;
 
-    const payload = {
-      id: itemId,
-      icon: classification.category === 'prose' ? 'file-text' : 'code',
-      text: formatStatusText(stats, classification.category),
-      tooltip: formatStatsTooltip(stats, classification.category, classification.label),
-      tone: 'neutral',
-      visible: true
-    };
+    const payload = buildStatusPayload(snapshot, getSettings());
     enqueueEntry(payload, snapshot);
+  }
+
+  /**
+   * Re-evaluate status bar display from the latest snapshot after Plugin Settings change.
+   */
+  function refreshFromSettings() {
+    if (disposed) {
+      return;
+    }
+    const settings = getSettings();
+    if (!settings.statusBarEnabled) {
+      enqueueEntry({ id: itemId, visible: false }, null);
+      return;
+    }
+    if (!lastValidSnapshot || !lastValidSnapshot.isCurrentFile || !lastValidSnapshot.stats) {
+      return;
+    }
+    enqueueEntry(buildStatusPayload(lastValidSnapshot, settings), null);
   }
 
   /**
@@ -245,6 +282,57 @@ export function createStatusBarScheduler(options = {}) {
         visible: false
       },
       snapshot
+    );
+  }
+
+  /**
+   * Switch to another workspace: restore its last-saved snapshot (as Inactive) or clear to Idle.
+   *
+   * @param {unknown} [restoredSnapshot]
+   * @param {string | null} [nextWorkspaceKey]
+   */
+  function switchWorkspace(restoredSnapshot = null, nextWorkspaceKey = null) {
+    if (disposed) {
+      return;
+    }
+    currentJobId++;
+    pendingDoc = null;
+    clearScheduledTimers();
+
+    const safeWorkspaceKey =
+      typeof nextWorkspaceKey === 'string' && nextWorkspaceKey.length > 0 ? nextWorkspaceKey : null;
+
+    if (
+      isPlainObject(restoredSnapshot) &&
+      restoredSnapshot.hasData &&
+      isPlainObject(restoredSnapshot.stats)
+    ) {
+      const restored = {
+        ...restoredSnapshot,
+        hasData: true,
+        isCurrentFile: false,
+        staleReason: 'workspace',
+        workspaceKey: safeWorkspaceKey ?? restoredSnapshot.workspaceKey ?? null
+      };
+      lastValidSnapshot = restored;
+      enqueueEntry({ id: itemId, visible: false }, restored);
+      return;
+    }
+
+    lastValidSnapshot = null;
+    enqueueEntry(
+      {
+        id: itemId,
+        visible: false
+      },
+      {
+        hasData: false,
+        isCurrentFile: false,
+        staleReason: 'workspace',
+        workspaceKey: safeWorkspaceKey,
+        lastSavedFileName: null,
+        updatedAt: Date.now()
+      }
     );
   }
 
@@ -281,6 +369,10 @@ export function createStatusBarScheduler(options = {}) {
     pendingDoc = {
       path: validDoc.path ?? null,
       languageId: validDoc.languageId ?? null,
+      workspaceKey:
+        typeof validDoc.workspaceKey === 'string' && validDoc.workspaceKey.length > 0
+          ? validDoc.workspaceKey
+          : null,
       text: typeof validDoc.text === 'string' ? validDoc.text : ''
     };
 
@@ -318,7 +410,9 @@ export function createStatusBarScheduler(options = {}) {
   return {
     scheduleUpdate,
     hideImmediate,
+    switchWorkspace,
     hydrateSnapshot,
+    refreshFromSettings,
     dispose,
     getState() {
       return {
